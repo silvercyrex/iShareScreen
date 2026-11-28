@@ -30,6 +30,13 @@ def _classify(exc: BaseException) -> "tuple[str, int, bool]":
     return f"Could not connect: {text}", 1, False
 
 
+def _close_quietly(session: object) -> None:
+    try:
+        session.close()
+    except Exception:  # noqa: BLE001 - nothing more to do with it
+        log.debug("closing an abandoned session failed", exc_info=True)
+
+
 def connect_with_prompt(
     user: str,
     name: str,
@@ -59,8 +66,12 @@ def _prompt(user, name, connect, max_tries):
     except tk.TclError as e:          # no display
         return None, 1, f"cannot open the password window: {e}"
 
+    # "abandoned": the user cancelled while a login was running. That login
+    # can't be interrupted (it ends at its own timeout), so the window closes
+    # at once and a session it still brings back is closed, never used.
     state = {"session": None, "code": 0, "reason": "cancelled", "tries": max_tries,
-             "busy": False, "result": None}
+             "busy": False, "result": None, "abandoned": False}
+    lock = threading.Lock()
     root.title("HPG Mac viewer")
     root.resizable(False, False)
     root.attributes("-topmost", True)
@@ -86,9 +97,16 @@ def _prompt(user, name, connect, max_tries):
 
     def worker(password: str) -> None:
         try:
-            state["result"] = ("ok", connect(password))
+            res = ("ok", connect(password))
         except Exception as e:  # noqa: BLE001 - shown to the user
-            state["result"] = ("error", e)
+            res = ("error", e)
+        with lock:
+            if not state["abandoned"]:
+                state["result"] = res
+                return
+        if res[0] == "ok":
+            log.info("Mac login finished after Cancel; closing that session")
+            _close_quietly(res[1])
 
     def poll() -> None:
         res = state["result"]
@@ -139,8 +157,11 @@ def _prompt(user, name, connect, max_tries):
         root.after(100, poll)
 
     def cancel(_event=None) -> None:
-        if not state["busy"]:
-            finish(0, "cancelled")
+        with lock:
+            if state["busy"]:
+                state["abandoned"] = True
+                log.info("Mac login cancelled while connecting")
+        finish(0, "cancelled")
 
     ok_btn.config(command=submit)
     cancel_btn.config(command=cancel)
@@ -152,6 +173,12 @@ def _prompt(user, name, connect, max_tries):
     w, h = root.winfo_reqwidth(), root.winfo_reqheight()
     root.geometry(f"+{(root.winfo_screenwidth() - w) // 2}+{(root.winfo_screenheight() - h) // 3}")
     root.mainloop()
+    with lock:
+        # A login that finished just before Cancel, not yet picked up by poll.
+        late = state["result"] if state["abandoned"] else None
+        state["result"] = None
+    if late is not None and late[0] == "ok":
+        _close_quietly(late[1])
     if state["session"] is None and state["code"] == 0 and state["reason"] == "connected":
         state["code"], state["reason"] = 1, "no session"
     return state["session"], state["code"], state["reason"]

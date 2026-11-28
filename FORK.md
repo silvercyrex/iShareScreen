@@ -174,6 +174,10 @@ helping a person in their own session, and IT working in a separate session.
   refusal (no right to share, no separate session offered) in the same
   window. The video window opens only after the login worked. Uses
   tkinter (part of Python on Windows and macOS).
+- Cancel (or closing that window) while "Connecting to NAME…" ends at once
+  (exit code 0, "cancelled"). Before, it did nothing until the login timed
+  out. A login still running then is not used; if it connects late, that
+  session is closed.
 - `--view-only` is enforced in the session: every pointer, key, scroll and
   clipboard call is dropped, whatever frontend makes it, and the native
   window doesn't grab the keyboard. Lab: 5 mouse moves over a view-only
