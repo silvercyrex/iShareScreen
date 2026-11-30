@@ -101,6 +101,14 @@ def _int_or_dash(v) -> str:
         return "-"
 
 
+def _int_or_zero(v) -> int:
+    """A page-supplied count for a %d field; 0 when it isn't a number."""
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _browser_sps(sps: bytes) -> bytes:
     """The SPS as sent to browsers."""
     if _BROWSER_SPS_PATCH:
@@ -1955,7 +1963,7 @@ class WebTransportBridge:
                     "browser[%s]: decode=%.1f fps streams=%.1f/s %.1f Mbit/s "
                     "queue=%d canvas=%dx%d pixel(mean=%.1f std=%.1f gray=%.0f%%) "
                     "audio[%s/ctx=%s pkts=%d frames=%d derr=%d serr=%d] "
-                    "total=%.1f MB raw_dy=%s",
+                    "total=%.1f MB raw_dy=%s verr=%d",
                     verdict,
                     msg.get("decode_fps", 0), msg.get("stream_fps", 0),
                     msg.get("mbps", 0), msg.get("decoder_queue", 0),
@@ -1972,6 +1980,9 @@ class WebTransportBridge:
                     # HPG fork: largest Y gap (Mac px) between Chrome's raw and
                     # frame-aligned pointer positions in the last second.
                     _int_or_dash(msg.get("raw_dy")),
+                    # HPG fork: video decode errors so far (a number only, so
+                    # the gateway launcher's log filter keeps it).
+                    _int_or_zero(msg.get("video_decode_err")),
                 )
             err = msg.get("decoder_error")
             if err:

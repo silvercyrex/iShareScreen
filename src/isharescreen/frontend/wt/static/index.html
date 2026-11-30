@@ -1482,6 +1482,7 @@ async function main() {
       decoder_queue: ms,
       decoder_errored: decoderErrored ? 1 : 0,
       decoder_error: lastDecoderError || "",
+      video_decode_err: decodeErrCount,
       total_mb: +(bytesReceived/1024/1024).toFixed(1),
       total_streams: frames,
       canvas_w: canvas.width, canvas_h: canvas.height,
