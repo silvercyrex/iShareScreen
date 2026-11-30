@@ -44,6 +44,7 @@ from .input import InputController
 from .media.aac_eld import AacEldDecoder, make_aac_eld_decoder
 from .media.hevc import HevcDecoder
 from .media.avc import AvcDecoder
+from .media.video_diag import PREFIX as _DIAG_PREFIX, VideoDiag
 from .media.nalu import first_donl, reassemble_group
 from .media.avc_nalu import (
     APPLE_CONFIG_MARKER, parse_avc_config, reassemble_h264,
@@ -127,6 +128,9 @@ _UDP_RCVBUF_BYTES = int(os.environ.get("ISS_UDP_RCVBUF", str(8 * 1024 * 1024)))
 # removes the decode latency the forward was gated behind. Default on; set
 # ISS_WT_LOCAL_DECODE=1 to keep the local decode (e.g. for the iss quality gate).
 _PASSTHROUGH_LOCAL_DECODE = os.environ.get("ISS_WT_LOCAL_DECODE", "0") == "1"
+
+# HPG fork: "video diag:" lines (what the Mac's H.264 stream holds). ISS_VIDEO_DIAG=0 turns them off.
+_VIDEO_DIAG = os.environ.get("ISS_VIDEO_DIAG", "1") != "0"
 
 # Apple's AVC stream uses a 13-bit picture-order counter (wrap at 8192).
 # Leave enough room for a FIR round-trip and fresh intra delivery before
@@ -458,6 +462,10 @@ class _VideoPacketGroup(list):
 class Session:
     """Connection + decode pipeline for one Apple HP screen-share session."""
 
+    # HPG fork: the video diag (set per session in the burst setup); a class
+    # default so partly built sessions (tests) read None.
+    _vdiag: Optional[VideoDiag] = None
+
     def __init__(self, config: SessionConfig) -> None:
         self._config = config
 
@@ -469,6 +477,8 @@ class Session:
             "avc" if os.environ.get("ISS_VIDEO_CODEC", "").lower() == "avc"
             else "hevc"
         )
+        # HPG fork: diagnostics of the AVC pass-through (None = off).
+        self._vdiag: Optional[VideoDiag] = None
         # AVC hardware-decode periodic IDR re-anchor (d3d11va POC-wrap
         # workaround). The full machinery (_maybe_reanchor + _tx_loop driver)
         # lives on the AVC feature branch and is NOT ported here; pin to False
@@ -1477,6 +1487,13 @@ class Session:
             log.info("ISS_FORCE_SW_HEVC=1: HW decoders disabled")
         self._decoder.set_params(burst.vps, burst.sps, burst.all_pps)
         self._avc_cfg_sps = burst.sps or b""
+        if _VIDEO_DIAG and self._video_codec == "avc":
+            try:
+                self._vdiag = VideoDiag(lambda t: log.info("%s%s", _DIAG_PREFIX, t))
+                self._vdiag.note_config(burst.sps, next(iter(burst.all_pps.values()), None))
+                self._vdiag.note_burst(burst.tile_nalus, burst.last_idr)
+            except Exception:
+                self._vdiag = None
         self._decoder.start()
         # Mark the start of the burst-feed window so the DPB-break
         # fast-path stays graced through it; libav fires "Could not
@@ -2847,6 +2864,21 @@ class Session:
             self._group_repair_deadline.pop(key, None)
             self._flush_group(key)
 
+    def _diag_group(self, ssrc: int, packets: list, mapped: bool) -> None:
+        """HPG fork: feed the whole-group view to the video diag (never raises)."""
+        if self._vdiag is None:
+            return
+        try:
+            seqs = [p[0] for p in packets]
+            gaps = sum(1 for i in range(len(seqs) - 1)
+                       if ((seqs[i + 1] - seqs[i]) & 0xFFFF) > 1)
+            self._vdiag.note_group(ssrc, len(packets),
+                                   sum(len(p[2]) for p in packets), gaps, mapped)
+            if not mapped:
+                self._vdiag.note_drop("unmapped")
+        except Exception:
+            self._vdiag = None
+
     def _flush_group(self, key: tuple[int, int]) -> None:
         if self._decoder is None:
             return
@@ -2869,6 +2901,7 @@ class Session:
         ti = self._ssrc_to_tile.get(ssrc)
         if ti is None:
             self._count_stall("drop_unmapped")
+            self._diag_group(ssrc, packets, False)
             return  # SSRC not part of the subscribed tier
 
         # Sort by seq, wraparound-aware.
@@ -2892,6 +2925,7 @@ class Session:
             ((oseq[i + 1] - oseq[i]) & 0xFFFF) > 1
             for i in range(len(oseq) - 1)
         )
+        self._diag_group(ssrc, packets, True)
 
         # The access unit's DONL (decoding-order number) — the LTR ring key
         # the LTRP ack must echo. Same for every NALU in the group.
@@ -2944,6 +2978,8 @@ class Session:
             # path requests once a later complete frame references this
             # dropped one.
             self._count_stall("drop_incomplete")
+            if self._vdiag is not None:
+                self._vdiag.note_drop("incomplete")
             return
 
         # Forward the raw AU to the browser BEFORE decoding it here. The browser
@@ -2966,6 +3002,8 @@ class Session:
             au_parts = [b"\x00\x00\x00\x01" + bytes(n) for n in nalus]
             if not au_parts:
                 self._count_stall("drop_empty")
+                if self._vdiag is not None:
+                    self._vdiag.note_drop("empty")
             if au_parts:
                 try:
                     self.last_au_rx_t = self._frame_rx_t.pop(key[1], 0.0)
@@ -2976,6 +3014,12 @@ class Session:
                     # _check_stall fire recovery instead of looking healthy.
                     self._last_publish_t = time.monotonic()
                     self._fresh_evt.set()
+                    if self._vdiag is not None:
+                        try:
+                            self._vdiag.note_payloads(ordered)
+                            self._vdiag.note_au(key[0], nalus, _au_has_keyframe(nalus))
+                        except Exception:
+                            self._vdiag = None
                     # HPG fork: the browser decodes; a forwarded keyframe
                     # answers the pending request (iss never decodes it).
                     if not _PASSTHROUGH_LOCAL_DECODE and self._decoder is not None:
@@ -3100,6 +3144,11 @@ class Session:
             # internally complete AU establish a new transport anchor.
             self._last_group_marker_seq.pop(ssrc, None)
         ti = self._ssrc_to_tile.get(ssrc)
+        if self._vdiag is not None:
+            self._diag_group(ssrc, packets, ti is not None)
+            if self._vdiag is not None and ti is not None:
+                self._vdiag.note_drop("nomarker" if reason == "RTP marker timeout"
+                                      else "repair")
         if self._video_codec == "avc" and ti is not None and self._decoder is not None:
             trigger = (
                 f"RTP access unit incomplete after repair window ({reason}; "
@@ -4594,6 +4643,8 @@ class Session:
                 log.debug("FIR/PLI sent for tile %d (ssrc=0x%08x)", tile_idx, target_ssrc)
             if record_grayout:
                 self._record_grayout_tile(tile_idx, now)
+            if self._vdiag is not None:
+                self._vdiag.note_fir(target_ssrc)
             return True
         except OSError as e:
             log.debug("FIR send failed: %s", e)
