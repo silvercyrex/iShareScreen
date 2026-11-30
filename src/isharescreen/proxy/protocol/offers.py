@@ -425,12 +425,14 @@ def extract_canvas_dims(answer_msg: bytes) -> tuple[int, int, int]:
                               if n != 1))
         cw = ch = ct = 0
         pos = 0
+        shape: list[str] = []   # HPG fork: numbers only, for "video diag"
         while pos < len(dec):
             tag, pos = _read_varint(dec, pos)
             fn = tag >> 3
             wt = tag & 7
             if wt == 0:
-                _, pos = _read_varint(dec, pos)
+                _v, pos = _read_varint(dec, pos)
+                shape.append("F%d=%d" % (fn, _v))
             elif wt == 2:
                 ln, pos = _read_varint(dec, pos)
                 if fn == 5:
@@ -442,6 +444,7 @@ def extract_canvas_dims(answer_msg: bytes) -> tuple[int, int, int]:
                         sw = st & 7
                         if sw == 0:
                             v, sp = _read_varint(sub, sp)
+                            shape.append("F5.f%d=%d" % (sf, v))
                             if sf == 4:
                                 cw = v
                             elif sf == 5:
@@ -469,6 +472,7 @@ def extract_canvas_dims(answer_msg: bytes) -> tuple[int, int, int]:
             else:
                 break
         if cw and ch:
+            log.info("video diag: media answer %s", " ".join(shape[:40]))
             return cw, ch, ct
         idx += 6
 
