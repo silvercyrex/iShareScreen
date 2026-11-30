@@ -204,6 +204,9 @@ class VideoDiag:
         self._sps_seen.add(sps)
         self._early_line("avcC sps %s sps_len=%d pps_len=%d" % (
             sps_summary(sps), len(sps), len(pps or b"")))
+        # Codec parameters only (profile, size, VUI); shows what the SPS
+        # rewrite for browsers starts from.
+        self._early_line("avcC sps_hex=%s" % sps[:64].hex())
 
     def note_payloads(self, payloads: Iterable[bytes]) -> None:
         """First bytes of the RTP payloads (packetisation type, never data)."""

@@ -133,7 +133,8 @@ def test_early_lines_are_capped_and_config_is_logged_once():
     sps = _sps()
     d.note_config(sps, b"\x68\xee")
     d.note_config(sps, b"\x68\xee")
-    assert len(lines) == 1 and "profile=100" in lines[0]
+    assert len(lines) == 2 and "profile=100" in lines[0]
+    assert lines[1] == "avcC sps_hex=" + sps.hex()
     for i in range(100):
         d.note_answer("x%d" % i)
     assert len(lines) <= 25

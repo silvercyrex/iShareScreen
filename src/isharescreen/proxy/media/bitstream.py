@@ -28,6 +28,20 @@ def remove_emulation_prevention(data: bytes) -> bytes:
     return bytes(out)
 
 
+def add_emulation_prevention(rbsp: bytes) -> bytes:
+    """HPG fork: the inverse — insert 0x03 after every `00 00` that is
+    followed by a byte <= 3, so the NAL holds no start code."""
+    out = bytearray()
+    zeros = 0
+    for b in rbsp:
+        if zeros >= 2 and b <= 3:
+            out.append(3)
+            zeros = 0
+        out.append(b)
+        zeros = zeros + 1 if b == 0 else 0
+    return bytes(out)
+
+
 class BitReader:
     """MSB-first bit reader over a bytes-like buffer."""
 

@@ -32,6 +32,7 @@ from typing import Callable, Optional
 import av
 
 from .avc_nalu import h264_nal_type
+from .bitstream import add_emulation_prevention, remove_emulation_prevention
 from .decode_common import (
     _CODEC_FLAG_LOW_DELAY, _CODEC_FLAG2_FAST,
     _NAL_START_CODE, _TileSlot, _av_frame_to_tile, chroma_trace,
@@ -63,7 +64,19 @@ def _patch_avc_sps_dpb(sps: bytes) -> bytes:
     try:
         if len(sps) < 4 or (sps[0] & 0x1f) != 7:
             return sps
-        bits = [(byte >> i) & 1 for byte in sps[1:] for i in range(7, -1, -1)]
+        # HPG fork: edit the RBSP, not the NAL bytes. An SPS with VUI (Intel
+        # Macs send one) carries 0x03 emulation-prevention bytes; editing
+        # through them and shifting them by the longer ue(16) left the SPS
+        # corrupt (browser decoders failed every keyframe). The trailing
+        # stop bit is set again after the edit and the 0x03 bytes re-added.
+        rbsp = remove_emulation_prevention(sps[1:])
+        bits = [(byte >> i) & 1 for byte in rbsp for i in range(7, -1, -1)]
+        end = len(bits) - 1
+        while end >= 0 and bits[end] == 0:
+            end -= 1
+        if end < 0:
+            return sps
+        bits = bits[:end]          # payload, without rbsp_stop_one_bit + padding
         pos = 0
 
         def u(n):
@@ -123,16 +136,15 @@ def _patch_avc_sps_dpb(sps: bytes) -> bytes:
         for i in range(8):        # level_idc → 6.0 (60) so the level doesn't cap the DPB
             new_bits[level_start + i] = (60 >> (7 - i)) & 1
 
-        out = bytearray([sps[0]])
+        new_bits = new_bits + [1]  # rbsp_stop_one_bit, then zero padding
+        new_bits += [0] * (-len(new_bits) % 8)
+        out = bytearray()
         for i in range(0, len(new_bits), 8):
-            chunk = new_bits[i:i + 8]
             byte = 0
-            for b in chunk:
+            for b in new_bits[i:i + 8]:
                 byte = (byte << 1) | b
-            if len(chunk) < 8:
-                byte <<= (8 - len(chunk))
             out.append(byte)
-        return bytes(out)
+        return bytes([sps[0]]) + add_emulation_prevention(bytes(out))
     except Exception as e:
         log.debug("SPS DPB patch skipped: %s", e)
         return sps
