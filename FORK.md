@@ -259,6 +259,10 @@ helping a person in their own session, and IT working in a separate session.
   Cmd+A/C/V/X/Z (select all, copy, paste, cut, undo; Ctrl+Shift+Z redo).
   Other Ctrl combinations stay Ctrl. `?ctrl=ctrl` in the page URL turns it
   off.
+- Inside the status page (`?embed=1`) the page shows no Displays picker: a
+  new tab gets no settings there and the frame's sandbox blocks popups.
+- The back and forward mouse buttons are not sent (upstream sent them as a
+  middle click).
 
 **Freezes after the Mac restarts its media**
 - A user switch at the login window or a display sleep makes the Mac

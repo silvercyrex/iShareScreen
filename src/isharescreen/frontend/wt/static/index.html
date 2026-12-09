@@ -333,6 +333,10 @@ const DISPLAY_IDX = (() => {
   return Number.isInteger(n) && n >= 0 ? n : null;
 })();
 let cropRect = null;
+// HPG fork: inside the status page (?embed=1) a new tab gets no settings (they
+// arrive only from the parent page) and the frame's sandbox blocks popups, so
+// the Displays picker, which opens new windows, works only in local mode.
+const EMBEDDED = new URLSearchParams(location.search).get("embed") === "1";
 // Display scale (--hidpi). The window is reported to the host at
 // logical = physical/HIDPI_SCALE, so the host draws the UI at this scale while
 // the backing stays = the window's physical pixels. Set from the server config.
@@ -367,7 +371,7 @@ function openAllDisplays(rects) {
 }
 
 function setupDisplayPicker(rects) {
-  if (DISPLAY_IDX != null || !rects || rects.length < 2) {
+  if (EMBEDDED || DISPLAY_IDX != null || !rects || rects.length < 2) {
     dispSel.style.display = "none";
     openAllBtn.style.display = "none";
     return;
@@ -1189,15 +1193,20 @@ async function main() {
   });
   // Apple's button mask is non-standard: bit 0 = left, bit 1 = right,
   // bit 2 = middle (right and middle are SWAPPED from the RFB spec).
-  // DOM `e.button`: 0 = left, 1 = middle, 2 = right.
+  // DOM `e.button`: 0 = left, 1 = middle, 2 = right. HPG fork: 3 and 4
+  // (back/forward) give 0 and are not sent (upstream sent them as middle).
+  // BUTTONBIT-BEGIN
   function buttonBit(domButton) {
     return domButton === 0 ? 1   // left   → bit 0 = 0x01
          : domButton === 2 ? 2   // right  → bit 1 = 0x02 (Apple convention)
-                           : 4;  // middle → bit 2 = 0x04
+         : domButton === 1 ? 4   // middle → bit 2 = 0x04
+                           : 0;  // back/forward/other → nothing
   }
+  // BUTTONBIT-END
   canvas.addEventListener("mousedown", (e) => {
     if (e.target !== canvas) return;
-    e.preventDefault();
+    e.preventDefault();   // also keeps back/forward from leaving the page
+    if (!buttonBit(e.button)) return;
     const xy = inWindowToCanvas(e);
     if (!xy) return;
     buttonMask |= buttonBit(e.button);
@@ -1205,6 +1214,7 @@ async function main() {
   });
   canvas.addEventListener("mouseup", (e) => {
     e.preventDefault();
+    if (!buttonBit(e.button)) return;
     const xy = inWindowToCanvas(e);
     if (!xy) return;
     buttonMask &= ~buttonBit(e.button);
