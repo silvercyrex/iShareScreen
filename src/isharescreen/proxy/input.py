@@ -1,3 +1,4 @@
+# Modified by the HPG fork (https://github.com/silvercyrex/iShareScreen), 2026-12.
 """InputController — sends user input back to the host over the RFB control sock.
 
 Frontends instantiate one and route their UI events through it. The
@@ -87,6 +88,11 @@ class InputController:
     bugs in the macOS pointer handler.
     """
 
+    # HPG fork: where the viewer's canvas sits in the Mac's pointer space
+    # (see set_mapping); class defaults keep partly built controllers working.
+    _ox = 0
+    _oy = 0
+
     def __init__(
         self,
         sock: socket.socket,
@@ -121,11 +127,22 @@ class InputController:
             self._w = w
             self._h = h
 
+    def set_mapping(self, w: int, h: int, x: int = 0, y: int = 0) -> None:
+        """HPG fork: clicks arrive in a `w`x`h` canvas that sits at `x`,`y` of
+        the Mac's pointer space (a multi-screen Mac streaming one screen: that
+        screen's place in the layout). Positions are clamped to the canvas,
+        so a click can't land on a screen the viewer doesn't see, then moved."""
+        if w > 0 and h > 0:
+            self._w = w
+            self._h = h
+            self._ox = max(0, int(x))
+            self._oy = max(0, int(y))
+
     # ── public event API ──────────────────────────────────────────────
 
     def pointer_event(self, buttons: int, x: int, y: int) -> None:
-        cx = max(0, min(self._w - 1, int(x)))
-        cy = max(0, min(self._h - 1, int(y)))
+        cx = max(0, min(self._w - 1, int(x))) + self._ox
+        cy = max(0, min(self._h - 1, int(y))) + self._oy
         if self._cipher is not None:
             # Apple's stock HP client (both cmd=1 console-share and
             # cmd=2 alt-user) wraps every pointer event in msg 0x10

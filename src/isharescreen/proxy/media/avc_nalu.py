@@ -206,6 +206,65 @@ def parse_avc_config(payload: bytes) -> Optional[tuple[bytes, bytes]]:
     return sps, pps
 
 
+def avc_sps_size(sps: bytes) -> Optional[tuple[int, int]]:
+    """HPG fork: the picture size (after cropping) an H.264 SPS declares, or
+    None if it can't be read (scaling lists, junk). On a Mac with several
+    screens this tells which screen the one stream shows."""
+    from .bitstream import BitReader, remove_emulation_prevention
+    if len(sps) < 4 or (sps[0] & 0x1F) != NAL_SPS:
+        return None
+    br = BitReader(remove_emulation_prevention(sps[1:]))
+    profile = br.read(8)
+    br.read(16)                          # constraint flags, level_idc
+    br.read_ue()                         # seq_parameter_set_id
+    chroma = 1
+    if profile in (100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135):
+        chroma = br.read_ue()
+        if chroma == 3:
+            br.read1()                   # separate_colour_plane_flag
+        br.read_ue()                     # bit_depth_luma_minus8
+        br.read_ue()                     # bit_depth_chroma_minus8
+        br.read1()                       # qpprime_y_zero_transform_bypass_flag
+        if br.read1():                   # seq_scaling_matrix_present_flag
+            return None
+    br.read_ue()                         # log2_max_frame_num_minus4
+    poc = br.read_ue()
+    if poc == 0:
+        br.read_ue()                     # log2_max_pic_order_cnt_lsb_minus4
+    elif poc == 1:
+        br.read1()                       # delta_pic_order_always_zero_flag
+        br.read_se()                     # offset_for_non_ref_pic
+        br.read_se()                     # offset_for_top_to_bottom_field
+        n = br.read_ue()
+        if n > 255:
+            return None
+        for _ in range(n):
+            br.read_se()
+    elif poc != 2:
+        return None
+    br.read_ue()                         # max_num_ref_frames
+    br.read1()                           # gaps_in_frame_num_value_allowed_flag
+    w_mbs = br.read_ue() + 1
+    h_units = br.read_ue() + 1
+    frame_mbs_only = br.read1()
+    if not frame_mbs_only:
+        br.read1()                       # mb_adaptive_frame_field_flag
+    br.read1()                           # direct_8x8_inference_flag
+    w = w_mbs * 16
+    h = h_units * 16 * (2 - frame_mbs_only)
+    if br.read1():                       # frame_cropping_flag
+        left, right, top, bottom = (br.read_ue() for _ in range(4))
+        sub_w = 2 if chroma in (1, 2) else 1
+        sub_h = 2 if chroma == 1 else 1
+        unit_x = sub_w if chroma else 1
+        unit_y = (sub_h if chroma else 1) * (2 - frame_mbs_only)
+        w -= unit_x * (left + right)
+        h -= unit_y * (top + bottom)
+    if w <= 0 or h <= 0 or w > 16384 or h > 16384:
+        return None
+    return w, h
+
+
 __all__ = [
     "APPLE_CONFIG_MARKER",
     "NAL_FU_A",
@@ -213,6 +272,7 @@ __all__ = [
     "NAL_PPS",
     "NAL_SLICE_IDR",
     "au_is_keyframe",
+    "avc_sps_size",
     "NAL_SLICE_NONIDR",
     "NAL_SPS",
     "NAL_STAP_A",

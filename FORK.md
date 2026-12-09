@@ -263,6 +263,14 @@ helping a person in their own session, and IT working in a separate session.
   new tab gets no settings there and the frame's sandbox blocks popups.
 - The back and forward mouse buttons are not sent (upstream sent them as a
   middle click).
+- A Mac with two screens, shared as it is, streams only its main screen,
+  but its layout and pointer space cover both. The viewer drew that picture
+  at the left of a canvas two screens wide (the rest black), and clicks landed
+  one screen to the left when the other screen sat left of or above the main
+  one. The canvas is now the streamed screen, and pointer and scroll
+  positions are moved to its place. The raw layout is logged as
+  `video diag: layout hex=…` and the chosen screen as
+  `video diag: shown display …`.
 
 **Freezes after the Mac restarts its media**
 - A user switch at the login window or a display sleep makes the Mac
@@ -296,6 +304,9 @@ date. `src/isharescreen/frontend/wt/hpg.py` is new.
 
 ## Known issues
 
+- A Mac with several screens shows only its main screen (the only one it
+  streams when shared as it is). With a curtain or in an own session,
+  several screens are untested.
 - The SRP server proof (M2) is still not checked; none of HPG's test Macs
   offer SRP, so a check could not be tested.
 - Two sessions to the SAME Mac from one gateway address at the same time

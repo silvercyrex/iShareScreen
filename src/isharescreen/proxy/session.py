@@ -47,7 +47,7 @@ from .media.avc import AvcDecoder
 from .media.video_diag import PREFIX as _DIAG_PREFIX, VideoDiag
 from .media.nalu import first_donl, reassemble_group
 from .media.avc_nalu import (
-    APPLE_CONFIG_MARKER, parse_avc_config, reassemble_h264,
+    APPLE_CONFIG_MARKER, avc_sps_size, parse_avc_config, reassemble_h264,
 )
 from .media.registry import resolve_codec
 from .media.quality_gate import TileVisState
@@ -465,6 +465,12 @@ class Session:
     # HPG fork: the video diag (set per session in the burst setup); a class
     # default so partly built sessions (tests) read None.
     _vdiag: Optional[VideoDiag] = None
+    # HPG fork: the one screen a multi-screen Mac streams (see
+    # `stream_display`); class defaults for the same reason.
+    _avc_cfg_sps: bytes = b""
+    _stream_size_cache: tuple = (b"", None)
+    _shown_display_logged: Optional[tuple] = None
+    _layout_payload_logged: bytes = b""
 
     def __init__(self, config: SessionConfig) -> None:
         self._config = config
@@ -1079,12 +1085,95 @@ class Session:
     def canvas_dims(self) -> tuple[int, int]:
         """Backing/pixel dimensions of the HEVC decoder output — the size
         the GPU textures must be allocated at. May be larger than
-        `scaled_dims` on HiDPI virtual displays."""
+        `scaled_dims` on HiDPI virtual displays.
+
+        HPG fork: on a Mac with several screens that streams only one of them
+        (`stream_display`), this is that screen's size."""
+        shown = self.stream_display
+        if shown is not None:
+            return (shown.w, shown.h)
+        return self._backing_dims()
+
+    def _backing_dims(self) -> tuple[int, int]:
+        """The Mac's whole backing canvas (all screens, from the 0x451 layout),
+        else the encoder canvas from the media answer."""
         rw, rh = self._runtime_canvas_w, self._runtime_canvas_h
         if rw and rh:
             return (rw, rh)
         n = self._negotiation
         return (n.canvas_width, n.canvas_height) if n else (0, 0)
+
+    def _stream_size(self) -> tuple[int, int]:
+        """HPG fork: the size of the picture the Mac actually encodes: the
+        current H.264 SPS (it changes with the avcC on a resize), else the
+        encoder canvas from the media answer."""
+        sps = self._avc_cfg_sps
+        if sps:
+            cached_sps, size = self._stream_size_cache
+            if cached_sps != sps:
+                try:
+                    size = avc_sps_size(sps)
+                except Exception:
+                    size = None
+                self._stream_size_cache = (sps, size)
+            if size:
+                return size
+        n = self._negotiation
+        return (n.canvas_width, n.canvas_height) if n else (0, 0)
+
+    @property
+    def stream_display(self) -> Optional[DisplayRect]:
+        """HPG fork: the screen the one video stream shows, on a Mac with
+        several screens, or None (one screen, or a stream of the whole layout).
+
+        Shared as it is (curtain off), a Mac with two screens streams only its
+        main screen, yet its 0x451 layout and pointer space cover both (WS1906:
+        a 2560x1440 stream, a 5120x1440 layout, the main screen at x=2560).
+        Drawn at 0,0 of the whole layout, half the picture stayed black and
+        every click landed one screen to the left. The shown screen is the one
+        whose size matches the stream; of several, the main one. Only for the
+        screen shared as it is: with a curtain or in an own session the Mac
+        streams a virtual display of its own, untested with several screens."""
+        cfg = getattr(self, "_config", None)
+        if cfg is not None and (cfg.curtain or cfg.alt_session):
+            return None
+        rects = getattr(self, "_display_rects", None) or []
+        if len(rects) < 2:
+            return None
+        sw, sh = self._stream_size()
+        if not sw or not sh or (sw, sh) == self._backing_dims():
+            return None
+        same = [r for r in rects if (r.w, r.h) == (sw, sh)]
+        if not same:
+            return None
+        return next((r for r in same if r.main), same[0])
+
+    def _sync_input_mapping(self) -> None:
+        """HPG fork: point the input at what the viewers see. Clicks arrive in
+        canvas coordinates; on a multi-screen Mac streaming one screen they
+        get that screen's place in the Mac's pointer space added."""
+        shown = self.stream_display
+        if shown is not None:
+            w, h, ox, oy = shown.w, shown.h, shown.x, shown.y
+        else:
+            (w, h), ox, oy = self._backing_dims(), 0, 0
+        inp = getattr(self, "_input", None)
+        if inp is not None and w and h:
+            inp.set_mapping(w, h, ox, oy)
+        key = (shown.display_id, ox, oy, w, h) if shown is not None else None
+        rects = getattr(self, "_display_rects", None) or []
+        if _VIDEO_DIAG and key != self._shown_display_logged and rects:
+            self._shown_display_logged = key
+            sw, sh = self._stream_size()
+            bw, bh = self._backing_dims()
+            if shown is not None:
+                log.info("%sshown display id=%d x=%d y=%d w=%d h=%d main=%d "
+                         "stream=%dx%d layout=%dx%d displays=%d", _DIAG_PREFIX,
+                         shown.display_id, ox, oy, w, h, int(shown.main),
+                         sw, sh, bw, bh, len(rects))
+            else:
+                log.info("%sshown display all stream=%dx%d layout=%dx%d "
+                         "displays=%d", _DIAG_PREFIX, sw, sh, bw, bh, len(rects))
 
     @property
     def display_rects(self) -> list[DisplayRect]:
@@ -1092,12 +1181,18 @@ class Session:
         (from AppleDisplayLayout / 0x451). One entry per host monitor, in
         backing pixels. Empty until the first layout arrives; a single-monitor
         host reports one full-canvas rect. The frontend crops the combined
-        decoded stream by these to present one window per host monitor."""
+        decoded stream by these to present one window per host monitor.
+
+        HPG fork: when only one screen is streamed (`stream_display`), just
+        that screen, at 0,0 of the canvas (no picker for screens not sent)."""
         fake = os.environ.get("ISS_FAKE_DISPLAY_RECTS")
         if fake:
             faked = self._fake_display_rects(fake)
             if faked:
                 return faked
+        shown = self.stream_display
+        if shown is not None:
+            return [DisplayRect(shown.display_id, 0, 0, shown.w, shown.h, main=shown.main)]
         return list(self._display_rects)
 
     @property
@@ -1535,6 +1630,8 @@ class Session:
             server_height=self._negotiation.canvas_height,
             alt_session=cfg.alt_session,
         )
+        # HPG fork: a 0x451 layout that came before the input existed.
+        self._sync_input_mapping()
 
         # 9b) Inbound clipboard sync (host → local OS). Enable the daemon's
         # change-notification subscription (msg 0x15) and prime the local
@@ -3064,6 +3161,7 @@ class Session:
                 "(SPS %dB, PPS %dB)", len(sps), len(pps),
             )
             self._avc_cfg_sps = sps
+            self._sync_input_mapping()   # HPG fork: the stream's size may differ
             self._decoder.set_params(b"", sps, {0: pps})
             self._decoder.restart()
             self._avc_needs_reconfig = False
@@ -3724,9 +3822,14 @@ class Session:
                 # canvas). The frontend uses these to crop the one combined
                 # stream into per-monitor windows. A single-display host
                 # reports one full-canvas rect.
-                layout = parse_apple_display_layout(
-                    bytes(msg[offset + 2:offset + 2 + prefix_len])
-                )
+                layout_payload = bytes(msg[offset + 2:offset + 2 + prefix_len])
+                if _VIDEO_DIAG and layout_payload != self._layout_payload_logged:
+                    # HPG fork: the raw layout (hex only) for screens we can't
+                    # test here; 20 + 56 bytes per screen, up to 8 screens.
+                    self._layout_payload_logged = layout_payload
+                    log.info("%slayout hex=%s", _DIAG_PREFIX,
+                             layout_payload[:20 + 56 * 8].hex())
+                layout = parse_apple_display_layout(layout_payload)
                 if layout is not None:
                     _bw, _bh, rects = layout
                     if rects != self._display_rects:
@@ -3773,8 +3876,8 @@ class Session:
                             # the frontend maps clicks into (canvas_dims);
                             # otherwise the host mis-places the cursor after
                             # a mid-session resize.
-                            if self._input is not None:
-                                self._input.set_server_dims(new_bw, new_bh)
+                            # HPG fork: via _sync_input_mapping below (a
+                                # screen's offset when only one is streamed).
                         self._runtime_scaled_w = sw
                         self._runtime_scaled_h = sh
                         log.info(
@@ -3836,6 +3939,7 @@ class Session:
                                 # context stays old-sized → VideoToolbox -12909.
                                 self._avc_needs_reconfig = True
                                 log.info("AppleDisplayLayout: armed AVC avcC re-harvest for new canvas")
+                self._sync_input_mapping()
                 # Re-arm the cursor (enc 1104) sender now that this layout is
                 # parsed (a single non-incremental FBUR — no 0x09). Always, so
                 # the cursor keeps flowing even on no-geometry-change layouts.

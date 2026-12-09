@@ -1,3 +1,4 @@
+# Modified by the HPG fork (https://github.com/silvercyrex/iShareScreen), 2026-12.
 """RFB 3.889 protocol: version handshake + the client → server messages we
 actually send during an HP session.
 
@@ -25,12 +26,16 @@ class DisplayRect:
     """One physical display's rectangle within the combined backing (pixel)
     canvas, from the AppleDisplayLayout (enc 0x451) message. `x/y/w/h` are in
     BACKING pixels — the coordinates iss crops the decoded canvas by, one
-    window per display, for host↔client monitor mapping."""
+    window per display, for host↔client monitor mapping.
+
+    HPG fork: `main` marks the Mac's main display (menu bar), the one the
+    stream shows when the screen is shared as it is (curtain off)."""
     display_id: int
     x: int
     y: int
     w: int
     h: int
+    main: bool = False
 
 
 def parse_apple_display_layout(
@@ -47,7 +52,14 @@ def parse_apple_display_layout(
                      virtual(point) rect y0,x0,y1,x1 (4×u16) |
                      pixel(backing)  rect y0,x0,y1,x1 (4×u16) |
                      trailing 20B (gamma/flags, ignored)
-    Rects are (y0,x0,y1,x1); we return them as (x, y, w, h)."""
+    Rects are (y0,x0,y1,x1); we return them as (x, y, w, h).
+
+    HPG fork: both rects are read signed. The pixel rects are moved so the
+    smallest x and y are 0 (Apple already sends them so; this keeps a negative
+    one from being dropped). The main display is the one at point (0,0) when
+    the point rects are in macOS global coordinates (some are negative: a
+    screen left of or above the main one); otherwise the first entry, as in
+    macOS's own display list (CGGetActiveDisplayList puts the main one first)."""
     if len(payload) < 20:
         return None
     try:
@@ -57,19 +69,27 @@ def parse_apple_display_layout(
     except struct.error:
         return None
     ENTRY = 56
-    rects: list[DisplayRect] = []
+    found: list[tuple[int, int, int, int, int, int, int]] = []
     off = 20
     for _ in range(count):
         if off + ENTRY > len(payload):
             break
         did = struct.unpack(">I", payload[off + 16:off + 20])[0]
-        py0, px0, py1, px1 = struct.unpack(">HHHH", payload[off + 28:off + 36])
+        vy0, vx0, _vy1, _vx1 = struct.unpack(">hhhh", payload[off + 20:off + 28])
+        py0, px0, py1, px1 = struct.unpack(">hhhh", payload[off + 28:off + 36])
         # Guard against degenerate/overflowing rects.
         if px1 > px0 and py1 > py0:
-            rects.append(DisplayRect(did, px0, py0, px1 - px0, py1 - py0))
+            found.append((did, px0, py0, px1 - px0, py1 - py0, vx0, vy0))
         off += ENTRY
-    if not rects:
+    if not found:
         return None
+    min_x = min(0, min(f[1] for f in found))
+    min_y = min(0, min(f[2] for f in found))
+    main_i = 0
+    if any(f[5] < 0 or f[6] < 0 for f in found):
+        main_i = next((i for i, f in enumerate(found) if f[5] == 0 and f[6] == 0), 0)
+    rects = [DisplayRect(did, x - min_x, y - min_y, w, h, main=(i == main_i))
+             for i, (did, x, y, w, h, _vx, _vy) in enumerate(found)]
     return bw, bh, rects
 
 
