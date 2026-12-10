@@ -131,7 +131,12 @@ helping a person in their own session, and IT working in a separate session.
   is logged once as `video diag: browser sps …`, and every 10 s
   `video diag: 10s refs …` counts how frames use reference pictures
   (active references, list reorders, memory-management operations,
-  long-term keyframes).
+  long-term keyframes). `video diag: 10s dpb …` replays the decoder's
+  reference bookkeeping by the H.264 rules from the slice headers, once with
+  the Mac's count and once with 16, and counts frames skipped in
+  frame_num, references to pictures a decoder can't have, bookkeeping
+  commands that point at nothing, more references held than declared, and
+  frames whose reference differs between the two (`diff16`).
 - Mouse positions come from `mousemove` only. Sending Chrome's earlier
   `pointerrawupdate` positions too (5222917) saved ~8 ms on the LAN, but in
   the viewer embedded in the status page on Windows the two events disagreed

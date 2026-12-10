@@ -128,3 +128,101 @@ def test_browser_sps_logged_once(caplog):
     lines = [m for m in caplog.messages if m.startswith("video diag: browser sps ")]
     assert lines == ["video diag: browser sps " + sps_summary(sps)]
     assert "refs=16 " in lines[0] and len(lines[0]) <= 300
+
+
+# -- reference bookkeeping replay (DpbSim) -----------------------------------
+
+from isharescreen.proxy.media.video_diag import DpbSim  # noqa: E402
+
+
+def _h(fn, *, idr=False, typ=0, mods=(), mmco=(), adaptive=None, idr_lt=0, ref=True):
+    return {"first_mb": 0, "type": 2 if idr else typ, "frame_num": fn, "idr": idr,
+            "active": 0 if idr else 1, "mods": list(mods), "mmco": list(mmco),
+            "adaptive": bool(mmco) if adaptive is None else adaptive,
+            "idr_lt": idr_lt if idr else None, "is_ref": ref}
+
+
+def test_plain_chain_points_at_the_previous_picture():
+    sim = DpbSim(4, 12)
+    ids = [sim.picture(_h(0, idr=True))]
+    refs = [sim.picture(_h(fn)) for fn in range(1, 11)]
+    assert refs == list(range(0, 10))            # each P uses the picture before
+    assert sim.counts["frames"] == 11 and sum(
+        v for k, v in sim.counts.items() if k != "frames") == 0
+    assert ids == [None] and len(sim.st) == 4
+
+
+def test_frame_num_gap_is_counted():
+    sim = DpbSim(4, 12)
+    sim.picture(_h(0, idr=True))
+    sim.picture(_h(1))
+    sim.picture(_h(3))                           # frame 2 never arrived
+    assert sim.counts["fn_gap"] == 1
+
+
+def test_long_term_anchor_cycle_is_consistent():
+    """Apple's pattern: a frame marks itself long-term (MMCO 4 + 6); a later
+    one points at that anchor by reorder, drops it (MMCO 2) and becomes the
+    new anchor."""
+    sim = DpbSim(4, 12)
+    sim.picture(_h(0, idr=True))
+    sim.picture(_h(1, mmco=[(4, 1), (6, 0)]))    # picture 1 = anchor LT0
+    for fn in range(2, 6):
+        sim.picture(_h(fn))
+    assert sim.picture(_h(6, mods=[(2, 0)], mmco=[(2, 0), (4, 1), (6, 0)])) == 1
+    assert sim.lt == {0: 6}
+    assert sum(v for k, v in sim.counts.items() if k != "frames") == 0
+
+
+def test_anchor_from_before_a_keyframe_is_missing():
+    sim = DpbSim(4, 12)
+    sim.picture(_h(0, idr=True))
+    sim.picture(_h(1, mmco=[(4, 1), (6, 0)]))
+    sim.picture(_h(0, idr=True))                 # keyframe: everything gone
+    assert sim.picture(_h(1, mods=[(2, 0)])) is None
+    assert sim.counts["lt_missing"] == 1
+
+
+def test_sliding_window_size_changes_what_a_reorder_finds():
+    """With 4 the oldest short-term picture is gone by frame 5; a decoder
+    told 16 still has it, and the same reorder lands on a real picture."""
+    s4, s16 = DpbSim(4, 12), DpbSim(16, 12)
+    for sim in (s4, s16):
+        sim.picture(_h(0, idr=True))
+        for fn in range(1, 5):
+            sim.picture(_h(fn))
+    r4 = s4.picture(_h(5, mods=[(0, 4)]))        # picNum 5 - 5 = frame 0
+    r16 = s16.picture(_h(5, mods=[(0, 4)]))
+    assert r4 is None and s4.counts["st_missing"] == 1
+    assert r16 == 0 and s16.counts["st_missing"] == 0
+
+
+def test_bad_memory_management_and_overfull():
+    sim = DpbSim(2, 12)
+    sim.picture(_h(0, idr=True))
+    sim.picture(_h(1, mmco=[(6, 0)]))            # no long-term index allowed yet
+    sim.picture(_h(2, mmco=[(2, 5)]))            # no such long-term picture
+    sim.picture(_h(3, mmco=[(4, 2), (6, 1)]))
+    assert sim.counts["mmco_bad"] == 2
+    assert sim.counts["over"] >= 1               # 2 long-term + 1 short-term > 2
+
+
+def test_dpb_line_through_video_diag():
+    lines: list[str] = []
+    t = [0.0]
+    d = VideoDiag(lines.append, lambda: t[0])
+    d.note_config(SPS, PPS)
+    d.note_au(7, [_p_slice(1)], False)           # before any keyframe: ignored
+    d.note_au(7, [_idr(0)], True)
+    d.note_au(7, [_p_slice(1, mmco=((4, 1), (6, 0)))], False)
+    d.note_au(7, [_p_slice(2)], False)
+    d.note_au(7, [_p_slice(4)], False)           # frame 3 missing
+    d.note_au(9, [_p_slice(5, mods=((2, 0),))], False)   # new SSRC: not until its IDR
+    d.note_au(9, [_idr(0)], True)
+    d.note_au(9, [_p_slice(1, mods=((2, 0),))], False)   # anchor from the old stream
+    t[0] = 11.0
+    d.note_au(9, [_p_slice(2)], False)
+    dpb = [l for l in lines if l.startswith("10s dpb ")]
+    assert dpb == ["10s dpb frames=7 fn_gap=1 st_missing=0 lt_missing=1 "
+                   "mmco_bad=0 over=0 diff16=0 missing16=1"]
+    assert len("video diag: " + dpb[0]) <= 300

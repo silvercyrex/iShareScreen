@@ -151,22 +151,24 @@ def avc_ref_params(sps: bytes, pps: bytes) -> Optional[dict]:
         return None
 
 
-def slice_refs(nal: bytes, p: dict) -> Optional[tuple]:
-    """How one slice uses reference pictures (H.264 7.3.3): (active refs,
-    list reorders by short-term / long-term number, memory management ops,
-    IDR marked long-term or None, nal_ref_idc != 0). None if unreadable."""
+def parse_slice_header(nal: bytes, p: dict) -> Optional[dict]:
+    """The reference-related fields of one slice header (H.264 7.3.3):
+    first_mb, slice type (0 P, 1 B, 2 I, 3 SP, 4 SI), frame_num, IDR, active
+    l0 references, list reorders [(idc, value)], memory management ops
+    [(op, args...)], whether marking is adaptive, IDR long-term flag,
+    nal_ref_idc != 0. None if unreadable."""
     try:
         t = nal[0] & 0x1F
         if t not in (1, 5):
             return None
         data = remove_emulation_prevention(nal[1:129])
         br = BitReader(data)
-        br.read_ue()                             # first_mb_in_slice
+        first_mb = br.read_ue()
         st = br.read_ue() % 5
         br.read_ue()                             # pps_id
         if p["separate"]:
             br.read(2)
-        br.read(p["log2_fn"])                    # frame_num
+        frame_num = br.read(p["log2_fn"])
         field = 0
         if not p["frame_mbs_only"]:
             field = br.read1()
@@ -192,18 +194,16 @@ def slice_refs(nal: bytes, p: dict) -> Optional[tuple]:
                 l0 = br.read_ue() + 1
                 if st == 1:
                     l1 = br.read_ue() + 1
-        mod_st = mod_lt = 0
-        for _ in range(2 if st == 1 else 1 if st in (0, 3) else 0):
+        mods: list[tuple[int, int]] = []
+        for lx in range(2 if st == 1 else 1 if st in (0, 3) else 0):
             if br.read1():
                 for _ in range(64):
                     idc = br.read_ue()
                     if idc == 3:
                         break
-                    br.read_ue()
-                    if idc == 2:
-                        mod_lt += 1
-                    else:
-                        mod_st += 1
+                    v = br.read_ue()
+                    if lx == 0:
+                        mods.append((idc, v))
         if (p["wp"] and st in (0, 3)) or (p["wbi"] == 1 and st == 1):
             br.read_ue()
             if p["chroma"]:
@@ -216,34 +216,164 @@ def slice_refs(nal: bytes, p: dict) -> Optional[tuple]:
                     if p["chroma"] and br.read1():
                         for _ in range(4):
                             br.read_se()
-        mmco: list[int] = []
+        mmco: list[tuple] = []
         idr_lt = None
+        adaptive = False
         is_ref = bool(nal[0] & 0x60)
         if is_ref:
             if t == 5:
                 br.read1()                       # no_output_of_prior_pics
                 idr_lt = br.read1()
             elif br.read1():                     # adaptive_ref_pic_marking
+                adaptive = True
                 for _ in range(64):
                     op = br.read_ue()
                     if op == 0:
                         break
-                    mmco.append(op)
-                    if op in (1, 3):
-                        br.read_ue()
-                    if op == 2:
-                        br.read_ue()
-                    if op in (3, 6):
-                        br.read_ue()
-                    if op == 4:
-                        br.read_ue()
+                    n_args = {1: 1, 2: 1, 3: 2, 4: 1, 6: 1}.get(op, 0)
+                    mmco.append((op,) + tuple(br.read_ue() for _ in range(n_args)))
         # BitReader stops at the end instead of running past it; a real
         # header is always followed by slice data.
         if br.pos >= len(data) * 8:
             return None
-        return (l0 if st in (0, 1, 3) else 0, mod_st, mod_lt, tuple(mmco), idr_lt, is_ref)
+        return {"first_mb": first_mb, "type": st, "frame_num": frame_num,
+                "idr": t == 5, "active": l0 if st in (0, 1, 3) else 0,
+                "mods": mods, "mmco": mmco, "adaptive": adaptive,
+                "idr_lt": idr_lt, "is_ref": is_ref}
     except Exception:
         return None
+
+
+def slice_refs(nal: bytes, p: dict) -> Optional[tuple]:
+    """How one slice uses reference pictures: (active refs, list reorders by
+    short-term / long-term number, memory management ops, IDR marked
+    long-term or None, nal_ref_idc != 0). None if unreadable."""
+    h = parse_slice_header(nal, p)
+    if h is None:
+        return None
+    mod_lt = sum(1 for idc, _ in h["mods"] if idc == 2)
+    return (h["active"], len(h["mods"]) - mod_lt, mod_lt,
+            tuple(m[0] for m in h["mmco"]), h["idr_lt"], h["is_ref"])
+
+
+class DpbSim:
+    """HPG fork: replays a decoder's reference bookkeeping (H.264 8.2.4,
+    8.2.5; frames only) from slice headers, to count what a spec-following
+    decoder would find wrong in the stream. Holds picture numbers only."""
+
+    def __init__(self, max_refs: int, log2_fn: int) -> None:
+        self.max_refs = max(1, max_refs)
+        self.max_fn = 1 << log2_fn
+        self.counts = Counter()
+        self._next_id = 0
+        self.reset()
+
+    def reset(self) -> None:
+        self.active = False                      # until the first IDR
+        self.st: list[tuple[int, int]] = []      # (frame_num, picture id)
+        self.lt: dict[int, int] = {}             # LongTermFrameIdx -> id
+        self.max_lt_idx: Optional[int] = None
+        self.prev_ref_fn: Optional[int] = None
+
+    def _wrap(self, fn: int, cur: int) -> int:
+        return fn - self.max_fn if fn > cur else fn
+
+    def _st_by_picnum(self, pic_num: int, cur: int) -> Optional[int]:
+        for i, (fn, _pid) in enumerate(self.st):
+            if self._wrap(fn, cur) == pic_num:
+                return i
+        return None
+
+    def picture(self, h: dict) -> Optional[int]:
+        """Feed one picture's first slice. Returns the id of the picture its
+        list entry 0 points at (P/SP), else None."""
+        c = self.counts
+        cur = h["frame_num"]
+        if h["idr"]:
+            self.st, self.lt, self.max_lt_idx = [], {}, None
+            self.active = True
+        elif not self.active:
+            return None
+        elif (self.prev_ref_fn is not None and cur != self.prev_ref_fn
+              and cur != (self.prev_ref_fn + 1) % self.max_fn):
+            c["fn_gap"] += 1
+        c["frames"] += 1
+        pid = self._next_id
+        self._next_id += 1
+        ref0 = None
+        if h["type"] in (0, 3) and not h["idr"]:
+            init = [p for _fn, p in sorted(self.st, key=lambda e: -self._wrap(e[0], cur))]
+            init += [self.lt[k] for k in sorted(self.lt)]
+            n = max(1, h["active"])
+            lst: list[Optional[int]] = (init + [None] * n)[:n]
+            ref_idx, pred = 0, cur
+            for idc, v in h["mods"]:
+                if idc in (0, 1):
+                    no_wrap = pred - (v + 1) if idc == 0 else pred + (v + 1)
+                    no_wrap %= self.max_fn
+                    pred = no_wrap
+                    i = self._st_by_picnum(self._wrap(no_wrap, cur), cur)
+                    target = self.st[i][1] if i is not None else None
+                    if target is None:
+                        c["st_missing"] += 1
+                else:
+                    target = self.lt.get(v)
+                    if target is None:
+                        c["lt_missing"] += 1
+                rest = [x for x in lst[ref_idx:] if x is None or x != target]
+                lst = (lst[:ref_idx] + [target] + rest)[:n]
+                ref_idx += 1
+            ref0 = lst[0]
+            if ref0 is None and not h["mods"]:
+                c["st_missing"] += 1
+        if h["is_ref"]:
+            self._mark(h, cur, pid)
+            self.prev_ref_fn = cur
+        return ref0
+
+    def _mark(self, h: dict, cur: int, pid: int) -> None:
+        c = self.counts
+        if h["idr"]:
+            if h["idr_lt"]:
+                self.lt, self.max_lt_idx = {0: pid}, 0
+            else:
+                self.st = [(cur, pid)]
+            return
+        cur_lt = False
+        if h["adaptive"]:
+            for op, *a in h["mmco"]:
+                if op in (1, 3):
+                    i = self._st_by_picnum(cur - (a[0] + 1), cur)
+                    if i is None:
+                        c["mmco_bad"] += 1
+                        continue
+                    _fn, p = self.st.pop(i)
+                    if op == 3:
+                        self.lt[a[1]] = p
+                elif op == 2:
+                    if self.lt.pop(a[0], None) is None:
+                        c["mmco_bad"] += 1
+                elif op == 4:
+                    self.max_lt_idx = a[0] - 1 if a[0] else None
+                    for k in [k for k in self.lt
+                              if self.max_lt_idx is None or k > self.max_lt_idx]:
+                        del self.lt[k]
+                elif op == 5:
+                    self.st, self.lt, self.max_lt_idx = [], {}, None
+                elif op == 6:
+                    if self.max_lt_idx is None or a[0] > self.max_lt_idx:
+                        c["mmco_bad"] += 1
+                    self.lt[a[0]] = pid
+                    cur_lt = True
+        elif len(self.st) + len(self.lt) >= self.max_refs:
+            if self.st:
+                self.st.remove(min(self.st, key=lambda e: self._wrap(e[0], cur)))
+            else:
+                c["over"] += 1
+        if not cur_lt:
+            self.st.append((cur, pid))
+        if len(self.st) + len(self.lt) > self.max_refs:
+            c["over"] += 1
 
 
 def sei_has_recovery_point(nal: bytes) -> bool:
@@ -312,6 +442,11 @@ class VideoDiag:
         self._last_key_t: Optional[float] = None
         self._sps_seen: set[bytes] = set()
         self._ref_params: Optional[dict] = None
+        # HPG fork: reference bookkeeping replayed with the SPS's count and
+        # with 16 (what the browser is told by default); see DpbSim.
+        self._sims: Optional[tuple] = None
+        self._sim_ssrc: Optional[int] = None
+        self.w_diff16 = 0
 
     def _reset_window(self) -> None:
         self.w_aus = 0
@@ -330,6 +465,7 @@ class VideoDiag:
         self.w_idr_lt = Counter()
         self.w_nonref = 0
         self.w_ref_unparsed = 0
+        self.w_diff16 = 0
         self.w_firs = 0
         self.w_ssrcs: set[int] = set()
         # whole-group view, before any drop: tells "no intra picture sent"
@@ -360,6 +496,9 @@ class VideoDiag:
         """The Mac's avcC config packet (0x92), once per distinct SPS."""
         if sps and pps:
             self._ref_params = avc_ref_params(sps, pps)
+            p = self._ref_params
+            self._sims = (None if p is None else
+                          (DpbSim(p["max_refs"], p["log2_fn"]), DpbSim(16, p["log2_fn"])))
         if sps is None or sps in self._sps_seen:
             return
         self._sps_seen.add(sps)
@@ -426,7 +565,7 @@ class VideoDiag:
                 if sk[1] != 0:
                     self.w_first_mb_nonzero += 1
                 if self._ref_params is not None:
-                    self._note_refs(n)
+                    self._note_refs(ssrc, n)
         if slices > 1:
             self.w_multi_slice += 1
         if self.total_aus <= 3:
@@ -446,23 +585,29 @@ class VideoDiag:
             self._last_key_t = now
         self.maybe_summary()
 
-    def _note_refs(self, nal: bytes) -> None:
-        r = slice_refs(nal, self._ref_params)
-        if r is None:
+    def _note_refs(self, ssrc: int, nal: bytes) -> None:
+        h = parse_slice_header(nal, self._ref_params)
+        if h is None:
             self.w_ref_unparsed += 1
             return
-        active, mod_st, mod_lt, mmco, idr_lt, is_ref = r
-        self.w_ref_active[active] += 1
-        if mod_st:
-            self.w_ref_mod["st"] += mod_st
-        if mod_lt:
-            self.w_ref_mod["lt"] += mod_lt
-        for op in mmco:
-            self.w_mmco[op] += 1
-        if idr_lt is not None:
-            self.w_idr_lt[idr_lt] += 1
-        if not is_ref:
+        self.w_ref_active[h["active"]] += 1
+        for idc, _v in h["mods"]:
+            self.w_ref_mod["lt" if idc == 2 else "st"] += 1
+        for m in h["mmco"]:
+            self.w_mmco[m[0]] += 1
+        if h["idr_lt"] is not None:
+            self.w_idr_lt[h["idr_lt"]] += 1
+        if not h["is_ref"]:
             self.w_nonref += 1
+        if self._sims is None or h["first_mb"] != 0:
+            return
+        if ssrc != self._sim_ssrc:               # a new encoder generation
+            self._sim_ssrc = ssrc
+            for sim in self._sims:
+                sim.reset()
+        r_sps, r_16 = (sim.picture(h) for sim in self._sims)
+        if self._sims[0].active and r_sps != r_16:
+            self.w_diff16 += 1
 
     def note_burst(self, tile_nalus: dict, last_idr: dict) -> None:
         """What the session-start burst held, per tile."""
@@ -520,6 +665,16 @@ class VideoDiag:
                     self._ref_params["max_refs"], _fmt(self.w_ref_active),
                     _fmt(self.w_ref_mod), _fmt(self.w_mmco),
                     _fmt(self.w_idr_lt), self.w_nonref, self.w_ref_unparsed))
+        if self._sims is not None:
+            c, c16 = (sim.counts for sim in self._sims)
+            self._emit(
+                "10s dpb frames=%d fn_gap=%d st_missing=%d lt_missing=%d "
+                "mmco_bad=%d over=%d diff16=%d missing16=%d" % (
+                    c["frames"], c["fn_gap"], c["st_missing"], c["lt_missing"],
+                    c["mmco_bad"], c["over"], self.w_diff16,
+                    c16["st_missing"] + c16["lt_missing"]))
+            for sim in self._sims:
+                sim.counts = Counter()
         self._reset_window()
 
 
@@ -534,6 +689,7 @@ def _fmt_ssrcs(ssrcs, limit: int = 3) -> str:
     return text + ("+%d" % (len(items) - limit) if len(items) > limit else "")
 
 
-__all__ = ["PREFIX", "VideoDiag", "avc_ref_params", "slice_refs",
+__all__ = ["PREFIX", "VideoDiag", "DpbSim", "avc_ref_params",
+           "parse_slice_header", "slice_refs",
            "sps_summary", "slice_kind", "sei_has_recovery_point",
            "stap_a_layout"]
