@@ -123,6 +123,15 @@ helping a person in their own session, and IT working in a separate session.
   macOS) 282 ms from decode to output. Motion-to-photon on the LAN (mouse
   move in the page to the Mac's reaction on screen in the page) went from
   357 ms to 74 ms. `ISS_BROWSER_NO_REORDER=0` turns it off.
+- `ISS_BROWSER_SPS_REFS=keep` (test switch, off by default) keeps the Mac's
+  own reference-frame count in the SPS sent to browsers; only the level is
+  raised. The usual rewrite to 16 also widens the decoder's sliding window
+  of reference pictures, so a decoder can keep pictures the Mac's encoder
+  has dropped and build frames from a different one. The SPS browsers get
+  is logged once as `video diag: browser sps …`, and every 10 s
+  `video diag: 10s refs …` counts how frames use reference pictures
+  (active references, list reorders, memory-management operations,
+  long-term keyframes).
 - Mouse positions come from `mousemove` only. Sending Chrome's earlier
   `pointerrawupdate` positions too (5222917) saved ~8 ms on the LAN, but in
   the viewer embedded in the status page on Windows the two events disagreed
@@ -293,6 +302,7 @@ helping a person in their own session, and IT working in a separate session.
   `ISS_WT_CONGESTION` (`reno`; `cubic` was worse in the lab),
   `ISS_RCTL` (off), `ISS_WT_RCTL_SHARE` (0.8), `ISS_WT_RCTL_MIN_KBPS` (800),
   `ISS_GIL_SWITCH_MS` (0.5), `ISS_BROWSER_NO_REORDER` (on),
+  `ISS_BROWSER_SPS_REFS` (unset; `keep`),
   `ISS_NACK` (off), `ISS_AVC_REPAIR_WAIT_MS` (10), `ISS_MEDIA_DEAD`
   (`reoffer`; `end` ends the session after 48 s).
 

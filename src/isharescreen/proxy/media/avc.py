@@ -43,7 +43,7 @@ from .quality_gate import FrameQualityGate
 log = logging.getLogger(__name__)
 
 
-def _patch_avc_sps_dpb(sps: bytes) -> bytes:
+def _patch_avc_sps_dpb(sps: bytes, *, raise_refs: bool = True) -> bytes:
     """Raise the SPS DPB ceiling so libav can hold Apple's full reference set.
 
     Apple's H.264 stream declares ``max_num_ref_frames = 8`` and ``level 5.2``
@@ -58,6 +58,11 @@ def _patch_avc_sps_dpb(sps: bytes) -> bytes:
 
     Bit-exact surgery on the SPS RBSP; any parse surprise (e.g. an unexpected
     scaling matrix) returns the SPS untouched. Disable with ISS_AVC_SPS_PATCH=0.
+
+    HPG fork: ``raise_refs=False`` rewrites the level only and keeps Apple's
+    ``max_num_ref_frames``. That number also sizes the sliding window that
+    drops old reference pictures, so a decoder told 16 can keep pictures the
+    encoder has dropped and build a different reference list from them.
     """
     if os.environ.get("ISS_AVC_SPS_PATCH") == "0":
         return sps
@@ -128,7 +133,7 @@ def _patch_avc_sps_dpb(sps: bytes) -> bytes:
         ms, me, mnrf = ue()       # max_num_ref_frames
 
         new_bits = bits
-        if mnrf < 16:
+        if raise_refs and mnrf < 16:
             code = 16 + 1         # Exp-Golomb encode ue(16)
             nz = code.bit_length() - 1
             enc = [0] * nz + [(code >> (nz - j)) & 1 for j in range(nz + 1)]

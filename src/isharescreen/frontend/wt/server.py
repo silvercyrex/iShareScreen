@@ -61,6 +61,7 @@ from ...proxy.protocol.rfb import MIN_DISPLAY_H, MIN_DISPLAY_W
 from ...proxy.session import Session, SessionConfig
 from ...proxy.media.avc_nalu import au_is_keyframe, au_has_sps
 from ...proxy.media.avc import _patch_avc_sps_dpb, _sps_signal_no_reorder
+from ...proxy.media.video_diag import sps_summary
 from .audio import OpusEncoder
 from .capsule import CapsuleType, H3Capsule, H3CapsuleDecoder
 from .cert import write_cert, trust_cert_in_keychain, is_cert_trusted
@@ -91,6 +92,13 @@ _BROWSER_SPS_PATCH = os.environ.get("ISS_BROWSER_SPS_PATCH", "1") != "0"
 # each frame as soon as it is decoded instead of holding back up to 16 (see
 # _sps_signal_no_reorder). ISS_BROWSER_NO_REORDER=0 turns it off for A/B.
 _BROWSER_NO_REORDER = os.environ.get("ISS_BROWSER_NO_REORDER", "1") != "0"
+# HPG fork: ISS_BROWSER_SPS_REFS=keep keeps the Mac's max_num_ref_frames in the
+# browser's SPS (the level is still raised). An A/B switch: the raised count
+# also widens the decoder's sliding window of reference pictures, and a
+# decoder that keeps pictures the encoder dropped can pick a different one
+# (a picture that decodes without errors but drifts). Default unchanged.
+_BROWSER_SPS_KEEP_REFS = os.environ.get("ISS_BROWSER_SPS_REFS", "") == "keep"
+_VIDEO_DIAG = os.environ.get("ISS_VIDEO_DIAG", "1") != "0"
 
 
 def _int_or_dash(v) -> str:
@@ -112,7 +120,7 @@ def _int_or_zero(v) -> int:
 def _browser_sps(sps: bytes) -> bytes:
     """The SPS as sent to browsers."""
     if _BROWSER_SPS_PATCH:
-        sps = _patch_avc_sps_dpb(sps)
+        sps = _patch_avc_sps_dpb(sps, raise_refs=not _BROWSER_SPS_KEEP_REFS)
     if _BROWSER_NO_REORDER:
         sps = _sps_signal_no_reorder(sps)
     return sps
@@ -1636,6 +1644,16 @@ class WebTransportBridge:
             for viewer in viewers:
                 loop.call_soon_threadsafe(viewer.send_datagram, envelope)
 
+    def _log_browser_sps(self, sps: bytes) -> None:
+        """HPG fork: the SPS the browsers get, once per distinct one, so a
+        test can see which rewrite is in effect (e.g. refs= with
+        ISS_BROWSER_SPS_REFS=keep)."""
+        logged = self.__dict__.setdefault("_browser_sps_logged", set())
+        if not _VIDEO_DIAG or sps in logged or len(logged) >= 8:
+            return
+        logged.add(sps)
+        log.info("video diag: browser sps %s", sps_summary(sps))
+
     @staticmethod
     def _codec_string(session) -> str:
         """WebCodecs codec id 'avc1.PPCCLL' from the SPS (profile/constraint/
@@ -1685,6 +1703,7 @@ class WebTransportBridge:
             sps, all_pps = session.video_params()
             if sps:
                 sps = _browser_sps(sps)
+                self._log_browser_sps(sps)
                 pps = next(iter(all_pps.values()), b"")
                 au_bytes = (b"\x00\x00\x00\x01" + sps
                             + b"\x00\x00\x00\x01" + pps + au_bytes)
