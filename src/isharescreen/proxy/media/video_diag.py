@@ -16,6 +16,7 @@ import time
 from collections import Counter
 from typing import Callable, Iterable, Optional
 
+from .avc_nalu import avc_sps_size
 from .bitstream import BitReader, remove_emulation_prevention
 
 PREFIX = "video diag: "
@@ -122,6 +123,42 @@ def sei_has_recovery_point(nal: bytes) -> bool:
     return False
 
 
+def avc_entry_summary(payload: bytes) -> str:
+    """The `avc1` sample entry around an Apple avcC config (0x92): its
+    width/height, child box names and any clean-aperture (clap) crop, as
+    'entry=WxH boxes=a,b clap=WxH,dx,dy'. Sizes and box names only."""
+    try:
+        a1 = payload.find(b"avc1")
+        if a1 < 0 or a1 + 82 > len(payload):
+            return "entry=-"
+        end = len(payload)
+        if a1 >= 4:
+            size = struct.unpack(">I", payload[a1 - 4:a1])[0]
+            if 86 <= size and a1 - 4 + size <= end:
+                end = a1 - 4 + size
+        w, h = struct.unpack(">HH", payload[a1 + 28:a1 + 32])
+        names, clap = [], "-"
+        pos = a1 + 82
+        while pos + 8 <= end and len(names) < 8:
+            bsize = struct.unpack(">I", payload[pos:pos + 4])[0]
+            name = "".join(chr(c) if chr(c).isalnum() else "_"
+                           for c in payload[pos + 4:pos + 8])
+            names.append(name)
+            if name == "clap" and bsize >= 40 and pos + 40 <= end:
+                v = struct.unpack(">IIIIiIiI", payload[pos + 8:pos + 40])
+
+                def frac(n, d):
+                    return int(n / d) if d else 0
+                clap = "%dx%d,%d,%d" % (frac(v[0], v[1]), frac(v[2], v[3]),
+                                        frac(v[4], v[5]), frac(v[6], v[7]))
+            if bsize < 8:
+                break
+            pos += bsize
+        return "entry=%dx%d boxes=%s clap=%s" % (w, h, ",".join(names) or "-", clap)
+    except Exception:
+        return "entry=-"
+
+
 def stap_a_layout(payload: bytes) -> str:
     """Which STAP-A layout a type 24 payload parses as: 'std' (RFC 6184,
     sizes right after the 1-byte header), 'don' (a 2-byte DON first, as
@@ -160,6 +197,7 @@ class VideoDiag:
         self._first_key_t: Optional[float] = None
         self._last_key_t: Optional[float] = None
         self._sps_seen: set[bytes] = set()
+        self._cfg_seen: set[tuple] = set()
 
     def _reset_window(self) -> None:
         self.w_aus = 0
@@ -207,6 +245,24 @@ class VideoDiag:
         # Codec parameters only (profile, size, VUI); shows what the SPS
         # rewrite for browsers starts from.
         self._early_line("avcC sps_hex=%s" % sps[:64].hex())
+
+    def note_live_config(self, ssrc: int, mapped: bool, in_use: bool,
+                         sps: bytes, pps: bytes, payload: bytes) -> None:
+        """HPG fork: an avcC config seen in the stream (any SSRC, before the
+        unmapped drop), once per distinct config and SSRC. Not limited to the
+        early lines: a Mac can switch to a new stream with its own config
+        well after the start."""
+        entry = avc_entry_summary(payload)
+        key = (ssrc, sps, pps, entry)
+        if key in self._cfg_seen or len(self._cfg_seen) >= 32:
+            return
+        self._cfg_seen.add(key)
+        size = avc_sps_size(sps)
+        self._emit(("avcC cfg ssrc=%08x mapped=%d in_use=%d size=%s %s %s" % (
+            ssrc, int(mapped), int(in_use),
+            "%dx%d" % size if size else "-", entry, sps_summary(sps)))[:288])
+        self._emit("avcC cfg ssrc=%08x sps_hex=%s pps_hex=%s" % (
+            ssrc, sps[:64].hex(), pps[:32].hex()))
 
     def note_payloads(self, payloads: Iterable[bytes]) -> None:
         """First bytes of the RTP payloads (packetisation type, never data)."""
@@ -346,5 +402,5 @@ def _fmt_ssrcs(ssrcs, limit: int = 3) -> str:
     return text + ("+%d" % (len(items) - limit) if len(items) > limit else "")
 
 
-__all__ = ["PREFIX", "VideoDiag", "sps_summary", "slice_kind",
-           "sei_has_recovery_point", "stap_a_layout"]
+__all__ = ["PREFIX", "VideoDiag", "avc_entry_summary", "sps_summary",
+           "slice_kind", "sei_has_recovery_point", "stap_a_layout"]

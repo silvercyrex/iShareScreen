@@ -514,6 +514,9 @@ class Session:
         # the SPS we last configured, so we only restart on an actual change.
         self._avc_needs_reconfig: bool = False
         self._avc_cfg_sps: bytes = b""
+        # HPG fork: newest avcC (sps, pps) per SSRC, mapped or not; see
+        # _note_avc_configs.
+        self._avc_cfg_by_ssrc: dict[int, tuple[bytes, bytes]] = {}
         self._decoder: Optional[object] = None
         self._aac: Optional[AacEldDecoder] = None
         self._input: Optional[InputController] = None
@@ -1131,7 +1134,8 @@ class Session:
         a 2560x1440 stream, a 5120x1440 layout, the main screen at x=2560).
         Drawn at 0,0 of the whole layout, half the picture stayed black and
         every click landed one screen to the left. The shown screen is the one
-        whose size matches the stream; of several, the main one. Only for the
+        whose size matches the stream (else one under 64 px larger each way);
+        of several, the main one. Only for the
         screen shared as it is: with a curtain or in an own session the Mac
         streams a virtual display of its own, untested with several screens."""
         cfg = getattr(self, "_config", None)
@@ -1145,7 +1149,13 @@ class Session:
             return None
         same = [r for r in rects if (r.w, r.h) == (sw, sh)]
         if not same:
-            return None
+            # A stream a few rows or columns short of its screen (an encoder
+            # crop): that screen, shown from its top-left corner.
+            near = [r for r in rects if 0 <= r.w - sw < 64 and 0 <= r.h - sh < 64]
+            if not near:
+                return None
+            r = next((r for r in near if r.main), near[0])
+            return DisplayRect(r.display_id, r.x, r.y, sw, sh, main=r.main)
         return next((r for r in same if r.main), same[0])
 
     def _sync_input_mapping(self) -> None:
@@ -2996,6 +3006,8 @@ class Session:
                 marker_map = self._last_group_marker_seq = {}
             marker_map[ssrc] = marker_seqs[-1]
         ti = self._ssrc_to_tile.get(ssrc)
+        if self._video_codec == "avc":
+            self._note_avc_configs(ssrc, [p for _, _, p in packets], ti is not None)
         if ti is None:
             self._count_stall("drop_unmapped")
             self._diag_group(ssrc, packets, False)
@@ -3030,7 +3042,8 @@ class Session:
         # AVC resize: the new geometry's avcC config (0x92) rides the new
         # stream out-of-band; re-root the decoder on it before decoding any
         # new-resolution slices (else: stale-sized context → -12909).
-        if self._video_codec == "avc" and self._avc_needs_reconfig:
+        # HPG fork: any changed config, not only after a resize.
+        if self._video_codec == "avc":
             self._maybe_reharvest_avc_config(ordered)
             if self._avc_needs_reconfig:
                 # The layout switches before Apple's new avcC necessarily
@@ -3136,15 +3149,21 @@ class Session:
                 self._decoder.feed_nalu(nalu, ti, donl=donl)
 
     def _maybe_reharvest_avc_config(self, payloads: list[bytes]) -> None:
-        """AVC post-resize reconfigure. Apple re-sends the 0x92 avcC config
-        (carrying the new-geometry SPS/PPS) on the resized stream rather than
-        in-band SPS NALs, so `reassemble_h264` drops it and the decoder would
-        keep its old-resolution context → VideoToolbox -12909 on every new
-        slice. Scan this group's raw payloads for the config; on a *changed*
-        SPS, install it and restart the decoder. The decoder's keyframe gate
-        then waits for the new IDR before feeding anything. Armed only while
-        `_avc_needs_reconfig` is set (a layout change), so steady-state frames
-        pay nothing beyond the flag check at the call site."""
+        """AVC reconfigure from the live stream. Apple re-sends the 0x92 avcC
+        config (carrying the new-geometry SPS/PPS) on the resized stream rather
+        than in-band SPS NALs, so `reassemble_h264` drops it and the decoder
+        would keep its old-resolution context → VideoToolbox -12909 on every
+        new slice. Scan this group's raw payloads for the config; on a
+        *changed* SPS or PPS, install it and restart the decoder. The decoder's
+        keyframe gate then waits for the new IDR before feeding anything.
+
+        HPG fork: runs on every AVC group, not only while `_avc_needs_reconfig`
+        is set (a layout change). A Mac can also start its live picture on a
+        new SSRC with a config of its own (WS1906: two screens); upstream kept
+        the burst's SPS/PPS, and every browser decoded the live frames under
+        settings that did not match them (a green strip along the bottom). An
+        unchanged config is a no-op, and a group without one costs one byte
+        check per packet."""
         if self._decoder is None:
             return
         for p in payloads:
@@ -3153,21 +3172,56 @@ class Session:
             cfg = parse_avc_config(bytes(p))
             if cfg is None:
                 continue
-            sps, pps = cfg
-            if not sps or sps == self._avc_cfg_sps:
+            if not self._set_avc_config(*cfg, why="live stream"):
                 continue
-            log.info(
-                "AVC: new avcC config after resize → set_params + restart "
-                "(SPS %dB, PPS %dB)", len(sps), len(pps),
-            )
-            self._avc_cfg_sps = sps
-            self._sync_input_mapping()   # HPG fork: the stream's size may differ
-            self._decoder.set_params(b"", sps, {0: pps})
             self._decoder.restart()
-            self._avc_needs_reconfig = False
             self._last_decoder_restart_t = time.monotonic()
             self.request_fir()
             return
+
+    def _set_avc_config(self, sps: bytes, pps: bytes, *, why: str) -> bool:
+        """HPG fork: install an avcC SPS/PPS that differs from the one in use
+        (what the browser's keyframes carry and what sizes the picture). The
+        caller restarts the decoder and asks for a keyframe. False when there
+        is nothing to change."""
+        if not sps or (sps == self._avc_cfg_sps
+                       and pps == getattr(self._decoder, "_pps", b"")):
+            return False
+        log.info(
+            "AVC: new avcC config (%s) → set_params + restart "
+            "(SPS %dB, PPS %dB)", why, len(sps), len(pps),
+        )
+        self._avc_cfg_sps = sps
+        self._sync_input_mapping()   # HPG fork: the stream's size may differ
+        self._decoder.set_params(b"", sps, {0: pps})
+        self._avc_needs_reconfig = False
+        return True
+
+    def _note_avc_configs(self, ssrc: int, payloads: list[bytes],
+                          mapped: bool) -> None:
+        """HPG fork: every avcC config (0x92) the Mac sends, from any SSRC,
+        before the unmapped-SSRC drop. Remembers the newest per SSRC, so a
+        group adopted later starts with its own SPS/PPS even when its config
+        arrived before the adoption, and logs each distinct one."""
+        for p in payloads:
+            if not p or p[0] != APPLE_CONFIG_MARKER:
+                continue
+            cfg = parse_avc_config(bytes(p))
+            if cfg is None or not cfg[0]:
+                continue
+            cfgs = self.__dict__.setdefault("_avc_cfg_by_ssrc", {})
+            cfgs.pop(ssrc, None)
+            cfgs[ssrc] = cfg
+            while len(cfgs) > 8:
+                cfgs.pop(next(iter(cfgs)))
+            if self._vdiag is not None:
+                try:
+                    in_use = (cfg[0] == self._avc_cfg_sps and cfg[1]
+                              == getattr(self._decoder, "_pps", b""))
+                    self._vdiag.note_live_config(ssrc, mapped, in_use,
+                                                 cfg[0], cfg[1], bytes(p))
+                except Exception:
+                    self._vdiag = None
 
     def _harvest_param_sets(self, nalus: list[bytes]) -> None:
         """Accumulate fresh VPS/SPS/PPS from the new encoder's burst, then
@@ -3468,6 +3522,11 @@ class Session:
                             "AVC SSRC generation change: resetting decoder "
                             "DPB before fresh keyframe"
                         )
+                        # HPG fork: the new generation's own avcC, when it
+                        # arrived while the SSRC was still unmapped.
+                        cfg = self.__dict__.get("_avc_cfg_by_ssrc", {}).get(new_group[0])
+                        if cfg is not None:
+                            self._set_avc_config(*cfg, why="adopted SSRC")
                     self._decoder.restart()
                 self.request_fir()
 

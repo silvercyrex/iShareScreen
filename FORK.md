@@ -271,6 +271,16 @@ helping a person in their own session, and IT working in a separate session.
   positions are moved to its place. The raw layout is logged as
   `video diag: layout hex=…` and the chosen screen as
   `video diag: shown display …`.
+- The Mac can start its live picture on a new stream with video settings
+  (avcC: SPS/PPS) of its own. Upstream kept the start-up burst's settings
+  for the browser, so viewers could decode the picture with settings that
+  did not match it (the likely cause of a green strip along the bottom on a
+  two-screen Mac).
+  Every config the Mac sends is now read, also one sent before its stream is
+  adopted; a changed one is used for the browser from the next keyframe,
+  and a fresh keyframe is requested. Each distinct one is logged as
+  `video diag: avcC cfg …`. A stream a few rows short of its screen still
+  maps to that screen.
 
 **Freezes after the Mac restarts its media**
 - A user switch at the login window or a display sleep makes the Mac
