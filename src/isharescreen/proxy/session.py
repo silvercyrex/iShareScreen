@@ -143,6 +143,14 @@ _KEYCHECK = os.environ.get("ISS_WT_KEYCHECK", "1") != "0"
 _SWCHECK = os.environ.get("ISS_WT_SWCHECK", "0") == "1"
 _SWCHECK_FIR = os.environ.get("ISS_WT_SWCHECK_FIR", "0") == "1"
 _SWCHECK_FIR_GAP_S = 5.0
+# HPG fork: one-off test for showing both screens (ISS_WT_SCREEN_PROBE=1, off
+# by default). On a Mac with two or more screens, once the picture is up, ask
+# for all screens combined, then the other screen, then the main one again
+# (SetDisplayMessage 0x0d), _PROBE_STEP_S apart, and log what the Mac sends
+# after each ("video diag: probe ..."). This connection's view only; the
+# Mac's own display setup is not touched.
+_SCREEN_PROBE = os.environ.get("ISS_WT_SCREEN_PROBE", "0") == "1"
+_PROBE_STEP_S = 20.0
 
 # Apple's AVC stream uses a 13-bit picture-order counter (wrap at 8192).
 # Leave enough room for a FIR round-trip and fresh intra delivery before
@@ -974,6 +982,56 @@ class Session:
             gate.mark_decode_error(tile_idx)
             self._send_fir_for_tile(tile_idx)
 
+    _probe_thread: Optional[threading.Thread] = None
+
+    def _start_screen_probe(self) -> None:
+        if not _SCREEN_PROBE or self._probe_thread is not None:
+            return
+        self._probe_thread = threading.Thread(
+            target=self._screen_probe, name="screen-probe", daemon=True)
+        self._probe_thread.start()
+
+    def _probe_state(self) -> str:
+        sw, sh = self._stream_size()
+        bw, bh = self._backing_dims()
+        cur = self._layout_payload_logged[10:14]
+        vd = self._vdiag
+        return ("stream=%dx%d layout=%dx%d displays=%d layout_current=%s "
+                "keyframes=%d aus=%d fbu_video=%d" % (
+                    sw, sh, bw, bh, len(self._display_rects or []),
+                    cur.hex() if len(cur) == 4 else "-",
+                    vd.total_keys if vd else 0, vd.total_aus if vd else 0,
+                    getattr(self, "_fbu_video_rects", 0)))
+
+    def _screen_probe(self) -> None:
+        from .protocol.negotiation import build_set_display_msg
+        deadline = time.monotonic() + 90.0
+        while True:
+            rects = list(self._display_rects or [])
+            vd = self._vdiag
+            if (len(rects) >= 2 and vd is not None and vd.total_keys
+                    and self._input is not None):
+                break
+            if time.monotonic() > deadline:
+                log.info("%sprobe skipped: displays=%d picture=%s", _DIAG_PREFIX,
+                         len(rects), "yes" if vd is not None and vd.total_keys else "no")
+                return
+            time.sleep(1.0)
+        time.sleep(_PROBE_STEP_S)
+        main = next((r for r in rects if r.main), rects[0])
+        other = next(r for r in rects if r is not main)
+        log.info("%sprobe start %s", _DIAG_PREFIX, self._probe_state())
+        for name, combine, did in (("all", True, 0),
+                                   ("other id=%d" % other.display_id, False, other.display_id),
+                                   ("main id=%d" % main.display_id, False, main.display_id)):
+            if not self._connected or self._input is None:
+                return
+            self._input._send(build_set_display_msg(combine, did))
+            log.info("%sprobe sent %s", _DIAG_PREFIX, name)
+            time.sleep(_PROBE_STEP_S)
+            log.info("%sprobe after %s %s", _DIAG_PREFIX, name, self._probe_state())
+        log.info("%sprobe done", _DIAG_PREFIX)
+
     _swcheck_fir_t: float = -1e9
     swcheck_firs: int = 0
 
@@ -1619,6 +1677,7 @@ class Session:
                     lambda t: log.info("%s%s", _DIAG_PREFIX, t),
                     keycheck=_KEYCHECK, swcheck=_SWCHECK or _SWCHECK_FIR,
                     on_broken=self._swcheck_repair if _SWCHECK_FIR else None)
+                self._start_screen_probe()
                 self._vdiag.note_config(burst.sps, next(iter(burst.all_pps.values()), None))
                 self._vdiag.note_burst(burst.tile_nalus, burst.last_idr)
             except Exception:

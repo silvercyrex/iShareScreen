@@ -245,3 +245,59 @@ def test_repair_asks_for_a_keyframe_at_most_every_5s(monkeypatch):
     t[0] += 4
     s._swcheck_repair(True)
     assert calls == [None, None] and s.swcheck_firs == 2
+
+
+# -- screen probe (ISS_WT_SCREEN_PROBE) ---------------------------------------
+
+def test_set_display_msg_bytes():
+    from isharescreen.proxy.protocol.negotiation import build_set_display_msg
+    assert build_set_display_msg(True).hex() == "0d01000000000000"
+    assert build_set_display_msg(False, 722494358).hex() == "0d0000002b106396"
+
+
+def test_probe_sends_all_then_each_screen(monkeypatch, caplog):
+    import isharescreen.proxy.session as sess_mod
+    from isharescreen.proxy.protocol.rfb import DisplayRect
+    s = sess_mod.Session.__new__(sess_mod.Session)
+    sent = []
+
+    class _In:
+        def _send(self, b):
+            sent.append(b.hex())
+
+    s._input = _In()
+    s._connected = True
+    s._display_rects = [DisplayRect(1104977154, 0, 0, 2560, 1440),
+                        DisplayRect(722494358, 2560, 0, 2560, 1440, main=True)]
+    s._vdiag = VideoDiag(lambda _l: None)
+    s._vdiag.total_keys = 1
+    s._layout_payload_logged = bytes.fromhex("0005140005a0140005a0ffffffff0000000c0002")
+    monkeypatch.setattr(s, "_stream_size", lambda: (2560, 1440))
+    monkeypatch.setattr(s, "_backing_dims", lambda: (5120, 1440))
+    monkeypatch.setattr(sess_mod.time, "sleep", lambda _s: None)
+    with caplog.at_level(logging.INFO):
+        s._screen_probe()
+    assert sent == ["0d01000000000000", "0d00000041dc9d02", "0d0000002b106396"]
+    lines = [m for m in caplog.messages if m.startswith("video diag: probe")]
+    assert lines[0].startswith("video diag: probe start stream=2560x1440 layout=5120x1440 "
+                               "displays=2 layout_current=ffffffff")
+    assert lines[-1] == "video diag: probe done" and len(lines) == 8
+    assert all(len(l) <= 300 and _ALLOWED.match(l) and "key=" not in l for l in lines)
+
+
+def test_probe_skips_a_one_screen_mac(monkeypatch, caplog):
+    import isharescreen.proxy.session as sess_mod
+    from isharescreen.proxy.protocol.rfb import DisplayRect
+    s = sess_mod.Session.__new__(sess_mod.Session)
+    s._input = object()
+    s._display_rects = [DisplayRect(1, 0, 0, 2560, 1440, main=True)]
+    s._vdiag = None
+    t = [0.0]
+    monkeypatch.setattr(sess_mod.time, "monotonic", lambda: t[0])
+
+    def _sleep(d):
+        t[0] += d
+    monkeypatch.setattr(sess_mod.time, "sleep", _sleep)
+    with caplog.at_level(logging.INFO):
+        s._screen_probe()
+    assert "video diag: probe skipped: displays=1 picture=no" in caplog.messages

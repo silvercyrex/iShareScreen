@@ -637,6 +637,19 @@ def build_auto_framebuffer_update(width: int, height: int) -> bytes:
     return bytes(buf)
 
 
+# HPG fork: SetDisplayMessage (msg 0x0d), see docs/apple_vnc_rfc.md §7.4.
+APPLE_MSG_SET_DISPLAY = 0x0d
+
+
+def build_set_display_msg(combine_all: bool, display_id: int = 0) -> bytes:
+    """Apple SetDisplayMessage: `0d | combine_all_displays | u16 0 |
+    u32 display_id`. The native client sends `0d 01 0000 00000000` (all
+    screens combined; display_id is then ignored). Not sent by default; the
+    ISS_WT_SCREEN_PROBE test uses it."""
+    return struct.pack(">BBHI", APPLE_MSG_SET_DISPLAY, 1 if combine_all else 0,
+                       0, display_id & 0xFFFFFFFF)
+
+
 def _phase_media_offer(
     sock: socket.socket, cipher: StreamCipher,
     audio_offer: bytes, video_offer: bytes,

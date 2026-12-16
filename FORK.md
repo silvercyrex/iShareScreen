@@ -160,6 +160,14 @@ helping a person in their own session, and IT working in a separate session.
   browsers' hardware decoders a longer run, and the damage stays until that
   area is redrawn. Keyframe byte-match lines: one per new keyframe, replays
   of the cached one left out.
+- `ISS_WT_SCREEN_PROBE=1` (one-off test, off by default; for showing both
+  screens of a Mac like WS1906): on a Mac with two or more screens, 20 s
+  after the picture is up, the gateway asks for all screens combined, then
+  the other screen, then the main one again (Apple's SetDisplayMessage,
+  msg 0x0d, which the fork otherwise never sends), 20 s apart, and logs
+  `video diag: probe …` with the stream size, layout and keyframes after
+  each step. This connection's view only; the Mac's display setup is not
+  touched.
 - Mouse positions come from `mousemove` only. Sending Chrome's earlier
   `pointerrawupdate` positions too (5222917) saved ~8 ms on the LAN, but in
   the viewer embedded in the status page on Windows the two events disagreed
@@ -332,6 +340,7 @@ helping a person in their own session, and IT working in a separate session.
   `ISS_GIL_SWITCH_MS` (0.5), `ISS_BROWSER_NO_REORDER` (on),
   `ISS_BROWSER_SPS_REFS` (unset; `keep`), `ISS_WT_KEYCHECK` (on),
   `ISS_WT_SWCHECK` (off), `ISS_WT_SWCHECK_FIR` (off),
+  `ISS_WT_SCREEN_PROBE` (off),
   `ISS_NACK` (off), `ISS_AVC_REPAIR_WAIT_MS` (10), `ISS_MEDIA_DEAD`
   (`reoffer`; `end` ends the session after 48 s).
 
