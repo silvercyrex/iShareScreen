@@ -1844,7 +1844,7 @@ async function main() {
         srvLog("info", "single-stream reset — resyncing on next stream");
       }
     }
-    setStatus("The connection closed. Press Reconnect or end the session.", "err", "WT closed");
+    setStatus("The connection was lost. Close this session and connect again.", "err", "WT closed");
     return;
   }
 
@@ -1882,7 +1882,7 @@ async function main() {
     // stream is now unawaited, so swallow it here (drainReorder covers the gap)
     // rather than leak an unhandled rejection.
   }
-  setStatus("The connection closed. Press Reconnect or end the session.", "err", "WT closed");
+  setStatus("The connection was lost. Close this session and connect again.", "err", "WT closed");
 }
 
 function readBE64(buf, off) {
