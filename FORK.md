@@ -299,7 +299,7 @@ helping a person in their own session, and IT working in a separate session.
   computer's clipboard text to the Mac first, then the key, so the Mac pastes
   it (the browser hands the text over in its paste event, no permission
   prompt). Text copied on the Mac goes to this computer's clipboard; when the
-  browser refuses that without a click, a "Copied on the Mac" button appears.
+  browser refuses that without a click, a "Copy Mac text" button appears.
   Off by default; never for view-only viewers; up to 256 K characters; logs
   hold lengths only. Only changes made during the session pass: connecting
   does not hand over what was copied on the Mac before. Text only for now.
@@ -348,6 +348,10 @@ helping a person in their own session, and IT working in a separate session.
   (`reoffer`; `end` ends the session after 48 s).
 
 **Other**
+- Viewer page top bar: wraps onto a second row when its buttons don't fit
+  (the picture starts below it), plain words for staff ("Connected",
+  "Connected, slow connection", "Connecting…"); the numbers and error
+  details are in the status hover text and the browser console.
 - `requirements.lock`: the exact, hashed set of dependencies tested together.
 
 Files changed by this fork carry a "Modified by the HPG fork" note with the

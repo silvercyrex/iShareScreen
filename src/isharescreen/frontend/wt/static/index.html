@@ -24,19 +24,20 @@
     cursor: default;  /* host cursor (enc 1104) painted as CSS cursor via applyCursor */
   }
   /* Top bar — always visible in windowed mode so it never hides
-     stream content from clicks. Reserves its own 36 px row at the
-     top of the viewport; the stage below claims the remaining space.
+     stream content from clicks. HPG fork: it wraps onto a second row
+     when its buttons don't fit, and the stage below takes what is left
+     (--bar-h, kept at the bar's real height by setupTopbar).
      In fullscreen mode the bar auto-hides and reveals on cursor-near-
      top, the macOS fullscreen-menubar pattern. */
   #topbar {
-    position: fixed; top: 0; left: 0; right: 0; height: 36px;
-    display: flex; align-items: center; gap: 8px;
-    padding: 0 10px;
+    position: fixed; top: 0; left: 0; right: 0; min-height: 36px;
+    box-sizing: border-box;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px;
+    padding: 5px 10px;
     background: rgba(15,15,15,.92);
     border-bottom: 1px solid rgba(255,255,255,.08);
     color: #ddd;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
+    font-size: 13px;
     z-index: 30;
     transition: transform .18s ease;
   }
@@ -53,19 +54,20 @@
   }
   /* Stage normally fills the viewport minus the bar; in fullscreen it
      fills the whole viewport (the bar is overlay only when shown). */
+  :root { --bar-h: 36px; }
   #stage {
-    height: calc(100vh - 36px);
-    margin-top: 36px;
+    height: calc(100vh - var(--bar-h));
+    margin-top: var(--bar-h);
   }
   body.fullscreen #stage { height: 100vh; margin-top: 0; }
   #status {
-    flex: 1 1 auto;
+    flex: 1 1 160px; min-width: 160px;
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     user-select: text; -webkit-user-select: text;
   }
   #status.ok { color: #cfd2d6; }
   #status.err { color: #ffb4b4; }
-  #unmute, #res {
+  #unmute, #res, #disp {
     flex: 0 0 auto;
     background: rgba(255,255,255,.08); color: #fff;
     border: 1px solid rgba(255,255,255,.18);
@@ -75,8 +77,9 @@
     font: inherit;
   }
   #unmute { width: 32px; padding: 0; text-align: center; font-size: 14px; line-height: 26px; }
-  #unmute:hover, #res:hover { background: rgba(20,120,220,.85); }
-  #res { max-width: 220px; }
+  #unmute:hover, #res:hover, #disp:hover { background: rgba(20,120,220,.85); }
+  #res { max-width: 130px; }
+  #res option, #disp option, #keybar option { background: #1c1c1e; color: #eee; }
   #fs-btn {
     flex: 0 0 auto;
     background: rgba(255,255,255,.08); color: #fff;
@@ -110,7 +113,7 @@
     border: 1px solid rgba(255,140,100,.6); border-radius: 4px; cursor: pointer;
     height: 26px; padding: 0 10px; font: inherit; white-space: nowrap; }
   #clip-btn {
-    flex: 0 0 auto; display: none; background: rgba(40,140,240,.85); color: #fff;
+    flex: 0 0 auto; background: rgba(40,140,240,.85); color: #fff;
     border: 1px solid rgba(90,170,255,.6); border-radius: 4px; cursor: pointer;
     height: 26px; padding: 0 10px; font: inherit; white-space: nowrap;
   }
@@ -120,8 +123,15 @@
   #pwbox { position: fixed; inset: 0; display: none; align-items: center;
     justify-content: center; background: rgba(0,0,0,.55); z-index: 20; }
   #pwbox form { background: #1c1c1e; color: #eee; padding: 20px 22px; border-radius: 10px;
-    min-width: 300px; display: flex; flex-direction: column; gap: 10px; }
-  #pwbox input, #pwbox button { font: inherit; padding: 6px 8px; }
+    min-width: 300px; display: flex; flex-direction: column; gap: 10px;
+    border: 1px solid rgba(255,255,255,.12); box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  #pwtitle { font-weight: 600; }
+  #pwbox input, #pwbox button { font: inherit; padding: 8px 10px; border-radius: 6px; }
+  #pwbox input { background: #2c2c2e; color: #fff; border: 1px solid rgba(255,255,255,.18); outline: none; }
+  #pwbox input:focus { border-color: rgba(90,170,255,.8); }
+  #pwbox button { background: rgba(20,120,220,.9); color: #fff; border: 1px solid rgba(90,170,255,.6);
+    cursor: pointer; font-weight: 600; }
+  #pwbox button:hover { background: rgba(40,140,240,1); }
   #pwerr { color: #ff6b6b; min-height: 1.2em; }
   #keybar button, #keybar select {
     background: rgba(255,255,255,.08); color: #fff;
@@ -143,7 +153,7 @@
   <button type="submit">Connect</button>
 </form></div>
 <div id="topbar">
-  <span id="status">connecting…</span>
+  <span id="status">Connecting…</span>
   <span id="keybar" role="toolbar" aria-label="Keys for the Mac">
     <button type="button" data-mod="cmd" aria-pressed="false" disabled
             title="Command: stays held for your next key or click (click again to release)">⌘</button>
@@ -204,7 +214,7 @@
   <button id="fs-btn" title="Fullscreen (auto-hides this bar)">⛶</button>
   <span id="ro-badge" title="You can watch but not control this screen" style="display:none">View only</span>
   <button id="reconnect-btn" style="display:none" title="The Mac closed the screen sharing connection; connect again with the same login">↻ Reconnect</button>
-  <button id="clip-btn" title="Text was copied on the Mac; click to put it on this computer's clipboard">📋 Copied on the Mac: click to copy</button>
+  <button id="clip-btn" style="display:none" title="Copied on the Mac: click to copy that text to this computer's clipboard">📋 Copy Mac text</button>
   <a id="src-link" target="_blank" rel="noopener noreferrer"
      title="This viewer is free software (AGPL-3.0): get its source code">Source code</a>
 </div>
@@ -220,8 +230,12 @@ const ctx = canvas.getContext("2d", {
 });
 
 const topbar = document.getElementById("topbar");
-function setStatus(msg, klass) {
+// HPG fork: `msg` is for staff; `detail` (numbers, error text) goes in the
+// hover title for IT, and to the console when it is an error.
+function setStatus(msg, klass, detail) {
+  if (detail && klass === "err" && status.textContent !== msg) console.warn(`${msg} (${detail})`);
   status.textContent = msg;
+  status.title = detail || msg;
   status.className = klass || "";
   // Mirror the err/ok class onto the bar itself so it tints red on
   // failure (the bar is the only carrier of state when stats are
@@ -231,7 +245,7 @@ function setStatus(msg, klass) {
 }
 
 // Top bar behaviour:
-// - Windowed: always pinned at the top, takes its own 36 px row.
+// - Windowed: always pinned at the top, takes its own row(s).
 // - Fullscreen: auto-hides; cursor near the top edge re-reveals it.
 // Body class `fullscreen` toggles the layout via CSS; here we just
 // drive the show/hide and listen for the OS fullscreen events.
@@ -271,6 +285,19 @@ function setStatus(msg, klass) {
   };
   document.addEventListener("fullscreenchange", onFsChange);
   document.addEventListener("webkitfullscreenchange", onFsChange);
+
+  // HPG fork: the stage starts below the bar's real height (one row or
+  // two), and the picture is fitted again when that changes.
+  let barH = 0;
+  const syncBarH = () => {
+    const h = Math.ceil(topbar.getBoundingClientRect().height);
+    if (!h || h === barH) return;
+    barH = h;
+    document.documentElement.style.setProperty("--bar-h", h + "px");
+    window.dispatchEvent(new Event("resize"));
+  };
+  if (window.ResizeObserver) new ResizeObserver(syncBarH).observe(topbar);
+  syncBarH();
 
   const fsBtn = document.getElementById("fs-btn");
   fsBtn.addEventListener("click", () => {
@@ -479,12 +506,13 @@ async function main() {
   try {
     boot = await getBoot(params);
   } catch (e) {
-    setStatus(`cannot start: ${e.message || e}`, "err");
+    setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err", `cannot start: ${e.message || e}`);
     return;
   }
   const certHash = boot.certHash;
   if (!certHash || !boot.wtUrl) {
-    setStatus("missing bridge address or certificate hash", "err");
+    setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err",
+              "missing bridge address or certificate hash");
     return;
   }
   const srcLink = document.getElementById("src-link");
@@ -498,20 +526,16 @@ async function main() {
     // silently absent (it isn't a version issue — Chrome ≥97 is fine
     // when loaded via localhost). Tell the user the actual blocker.
     const insecure = !window.isSecureContext;
-    if (insecure) {
-      setStatus(
-        `WebTransport blocked: this page is on ${location.protocol}//${location.host} ` +
+    setStatus("This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "err", insecure
+      ? `WebTransport blocked: this page is on ${location.protocol}//${location.host} ` +
         `(non-secure origin). Open via http://localhost:${location.port || 80}, ` +
-        `or whitelist this origin in chrome://flags/#unsafely-treat-insecure-origin-as-secure.`,
-        "err",
-      );
-    } else {
-      setStatus("browser missing WebTransport — use Chrome 97+/Firefox 114+/Edge 97+", "err");
-    }
+        `or whitelist this origin in chrome://flags/#unsafely-treat-insecure-origin-as-secure.`
+      : "browser missing WebTransport — use Chrome 97+/Firefox 114+/Edge 97+");
     return;
   }
   if (!("VideoDecoder" in window)) {
-    setStatus("browser missing WebCodecs — use Chrome 94+/Firefox 130+", "err");
+    setStatus("This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "err",
+              "browser missing WebCodecs — use Chrome 94+/Firefox 130+");
     return;
   }
 
@@ -553,12 +577,10 @@ async function main() {
   else if (tsp === "perframe" || tsp === "per-frame") singleStream = false;
 
   if (isSafari && !safariTrusted) {
-    setStatus(
+    setStatus("This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "err",
       "Safari can't use this tool's self-signed certificate — WebKit doesn't " +
       "support serverCertificateHashes. Restart iss with --trust-cert-for-safari " +
-      "(one-time keychain prompt), or open this URL in Chrome, Edge, or Firefox.",
-      "err",
-    );
+      "(one-time keychain prompt), or open this URL in Chrome, Edge, or Firefox.");
     srvLog("error", "Safari without a keychain-trusted cert — refusing to connect");
     return;
   }
@@ -569,7 +591,7 @@ async function main() {
   // ignores hashes and validates against the keychain-trusted cert, so we
   // omit the option entirely for it.
   const wtUrl = boot.wtUrl + (singleStream ? "?transport=single" : "");
-  setStatus("opening WebTransport…");
+  setStatus("Connecting…");
   const useHashes = !(isSafari && safariTrusted);
   srvLog("info", `WT connect: ${wtUrl} ${useHashes ? "hash=" + certHash : "(keychain trust)"}`);
   const mkWt = () => useHashes
@@ -608,17 +630,17 @@ async function main() {
       try { wt.close(); } catch (_) {}
       wt = null;
       if (attempt === RETRIES) {
-        setStatus(`${msg} — giving up after ${RETRIES} attempts`, "err");
+        setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err", `${msg} — giving up after ${RETRIES} attempts`);
         return;
       }
       // Backoff: 300ms, 600ms, 1.2s, 2.4s — let the browser/QUIC path settle.
       const backoff = 300 * Math.pow(2, attempt - 1);
-      setStatus(`reconnecting (attempt ${attempt + 1}/${RETRIES})…`);
+      setStatus(`Reconnecting (try ${attempt + 1} of ${RETRIES})…`);
       await new Promise((r) => setTimeout(r, backoff));
     }
   }
   srvLog("info", "WT ready");
-  setStatus("connected", "ok");
+  setStatus("Connected", "ok");
 
   // --- decoder setup ---------------------------------------------------
   let firstFrame = true;
@@ -958,7 +980,7 @@ async function main() {
     e.preventDefault();
     reconnectBtn.style.display = "none";
     macLost = false;
-    setStatus("connecting to the Mac again…", "ok");
+    setStatus("Connecting to the Mac again…", "ok");
     send({type: "reconnect"});
   });
   await inputWriter.write(enc.encode(JSON.stringify(boot.auth) + "\n"));
@@ -987,24 +1009,25 @@ async function main() {
           setSourceUrl(m.source_url);
           clipOn = !!m.clipboard && !readOnly;
         } else if (m.type === "auth_failed") {
-          setStatus(`not allowed: ${m.reason || "refused"}`, "err");
+          setStatus("This viewer link isn't valid any more. Open the session again.", "err",
+                    `not allowed: ${m.reason || "refused"}`);
         } else if (m.type === "ended") {
           pwBox.style.display = "none";
-          setStatus(`session ended: ${m.reason || ""}`, "err");
+          setStatus("The session has ended.", "err", `session ended: ${m.reason || ""}`);
         } else if (m.type === "need_password") {
           showPasswordBox(m);
         } else if (m.type === "mac_lost") {
           // HPG fork: the Mac closed the connection (a settings change, or
           // the person at the Mac ended the sharing). The controller decides.
           macLost = true;
-          setStatus("the Mac closed the screen sharing connection", "err");
+          setStatus("The Mac closed the screen sharing connection.", "err");
           reconnectBtn.style.display = readOnly ? "none" : "";
         } else if (m.type === "mac_back") {
           // A new Mac session is up (someone reconnected, or it was started
           // another way): every viewer drops the notice and the button.
           macLost = false;
           reconnectBtn.style.display = "none";
-          setStatus("connected to the Mac again", "ok");
+          setStatus("Connected to the Mac again", "ok");
         } else if (m.type === "clipboard" && clipOn && typeof m.text === "string") {
           macClipText = m.text;
           copyMacClip();
@@ -1053,7 +1076,7 @@ async function main() {
     const inp = document.getElementById("pwinput");
     inp.value = "";
     inp.focus();
-    setStatus("waiting for the Mac password");
+    setStatus("Waiting for the Mac password");
   }
   document.getElementById("pwform").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1063,7 +1086,7 @@ async function main() {
     if (!v) return;
     pwBox.style.display = "none";
     send({type: "mac_password", password: v});
-    setStatus("signing in to the Mac…");
+    setStatus("Signing in to the Mac…");
   });
 
   function setKeybarEnabled(on) {
@@ -1363,8 +1386,8 @@ async function main() {
     if (text.length > CLIP_MAX) {
       // Not sent: and no V either, or the Mac would paste its old text.
       pendingPasteKs = 0;
-      setStatus(`clipboard too long to send (${text.length} characters, `
-                + `at most ${CLIP_MAX})`, "err");
+      setStatus("The copied text is too long to send to the Mac.", "err",
+                `clipboard too long to send (${text.length} characters, at most ${CLIP_MAX})`);
       return;
     }
     if (text) send({type: "clipboard", text});
@@ -1418,6 +1441,7 @@ async function main() {
   const reader = wt.incomingUnidirectionalStreams.getReader();
   let frames = 0, bytesReceived = 0;
   let lastDecoded = 0, lastFrames = 0, lastBytes = 0, lastT = performance.now();
+  let lastSkipped = 0, slowUntil = 0;
   // Server-side stats (loss%, stuck-time, encoder, decoder) arrive as
   // "server_stats" lines on the input stream (HPG fork; was GET /stats).
   setInterval(() => {
@@ -1447,18 +1471,26 @@ async function main() {
     // is waiting for a resync keyframe is shown as a problem.
     const catchingUp = !!serverStats.resyncing;
     const klass = catchingUp || macLost ? "err" : "ok";
-    setStatus(
+    // HPG fork: staff see a plain word; the numbers stay in the hover title
+    // for IT. "Slow" = real loss, or frames skipped for this viewer in the
+    // last tick (held 5 s so it doesn't flicker).
+    const skipped = serverStats.frames_dropped || 0;
+    if (loss >= 2 || skipped - lastSkipped >= 2) slowUntil = now + 5000;
+    lastSkipped = skipped;
+    const detail =
       `${dFps.toFixed(0)} fps · ${mbps.toFixed(2)} Mb/s · ${canvas.width}×${canvas.height}`
       + ` · loss ${loss.toFixed(2)}%`
       // HPG fork: frames the bridge skipped for THIS viewer to resync (path
       // too slow / frame lost), and kernel buffer drops on the bridge.
-      + (serverStats.frames_dropped ? ` · skipped ${serverStats.frames_dropped}` : "")
+      + (skipped ? ` · skipped ${skipped}` : "")
       + (serverStats.rcvbuf_errors ? ` · buffer drops ${serverStats.rcvbuf_errors}` : "")
-      + (macLost ? " · ⚠ the Mac closed the connection"
-         : catchingUp ? " · ⚠ catching up"
-         : stuck >= 1.5 ? ` · no change ${stuck.toFixed(0)}s` : "")
-      + ` · ${serverStats.decoder || "?"}/${serverStats.encoder || "?"}`,
-      klass,
+      + (stuck >= 1.5 ? ` · no change ${stuck.toFixed(0)}s` : "")
+      + ` · ${serverStats.decoder || "?"}/${serverStats.encoder || "?"}`;
+    setStatus(
+      macLost ? "The Mac closed the screen sharing connection."
+        : catchingUp ? "Catching up…"
+        : now < slowUntil ? "Connected, slow connection" : "Connected",
+      klass, detail,
     );
     // Sample the canvas to verify real content is being displayed.
     // 8x8 grid of 1-pixel reads → mean / std / gray-fraction. Tiny
@@ -1812,7 +1844,7 @@ async function main() {
         srvLog("info", "single-stream reset — resyncing on next stream");
       }
     }
-    setStatus("WT closed", "err");
+    setStatus("The connection closed. Press Reconnect or end the session.", "err", "WT closed");
     return;
   }
 
@@ -1850,7 +1882,7 @@ async function main() {
     // stream is now unawaited, so swallow it here (drainReorder covers the gap)
     // rather than leak an unhandled rejection.
   }
-  setStatus("WT closed", "err");
+  setStatus("The connection closed. Press Reconnect or end the session.", "err", "WT closed");
 }
 
 function readBE64(buf, off) {
@@ -1966,7 +1998,7 @@ window.addEventListener("resize", () => {
   if (canvas.width && canvas.height) fitCanvasToStage(canvas.width, canvas.height);
 });
 
-main().catch(e => { setStatus(`fatal: ${e.message || e}`, "err"); console.error(e); });
+main().catch(e => { setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err", `fatal: ${e.message || e}`); console.error(e); });
 </script>
 </body>
 </html>
