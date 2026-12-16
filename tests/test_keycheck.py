@@ -141,3 +141,107 @@ def test_kf_sent_and_browser_lines(caplog, monkeypatch):
         "video diag: kf sent seq=11 kf_bytes=%d crc=%s skipped=1" % (len(au), crc),
     ]
     assert all(_ALLOWED.match(l) and "key=" not in l for l in lines)
+
+
+def test_browser_replay_of_the_same_keyframe_is_left_out(caplog, monkeypatch):
+    b = _bridge()
+    t = [200.0]
+    monkeypatch.setattr(server.time, "monotonic", lambda: t[0])
+    with caplog.at_level(logging.INFO):
+        for seq in (3, 3, 858):              # seq 3 replayed, then a new one
+            b.handle_input_event({"type": "kfcheck", "seq": seq, "bytes": 10,
+                                  "crc": 1}, _Viewer())
+            t[0] += 1.0
+    lines = [m for m in caplog.messages if m.startswith("video diag: kf browser")]
+    assert [l.split()[4] for l in lines] == ["seq=3", "seq=858"]
+    assert lines[1].endswith("skipped=1")
+
+
+# -- every frame (SwCheck) ----------------------------------------------------
+
+@pytest.fixture(scope="module")
+def gop():
+    """An IDR and four P frames of a moving noisy 320x192 picture."""
+    enc = av.CodecContext.create("libx264", "w")
+    enc.width, enc.height, enc.pix_fmt = 320, 192, "yuv420p"
+    enc.options = {"x264-params": "keyint=60:slices=1:bframes=0:threads=1:scenecut=0",
+                   "preset": "veryfast"}
+    rng = np.random.default_rng(5)
+    base = rng.integers(0, 255, (192, 640, 3), dtype=np.uint8)
+    pkts = []
+    for i in range(5):
+        img = np.ascontiguousarray(base[:, i * 8:i * 8 + 320])
+        pkts += list(enc.encode(av.VideoFrame.from_ndarray(img, format="rgb24")))
+    pkts += list(enc.encode(None))
+    aus = [_split(bytes(p)) for p in pkts]
+    sps = next(n for n in aus[0] if n[0] & 0x1F == 7)
+    pps = next(n for n in aus[0] if n[0] & 0x1F == 8)
+    frames = [[n for n in au if n[0] & 0x1F in (1, 5)] for au in aus]
+    return sps, pps, frames
+
+
+def test_swcheck_counts_a_frame_cut_short(gop):
+    sps, pps, frames = gop
+    broken = []
+    sw = kc.SwCheck(broken.append)
+    for i, f in enumerate(frames):
+        if i == 3:
+            f = [f[0][:len(f[0]) * 3 // 4]]
+        sw._decode(sps, pps, f, i == 0)
+    assert broken == [False]                      # one broken P frame
+    line = sw.summary()
+    assert line.startswith("swcheck frames=5 broken=1 broken_kf=0 mb_err=")
+    assert "short=" in line and "tail=" in line and "tail=- " not in line
+    assert sw.summary().startswith("swcheck frames=0 broken=0 ")   # reset
+
+
+def test_swcheck_clean_stream_and_backlog(gop):
+    sps, pps, frames = gop
+    sw = kc.SwCheck()
+    for i, f in enumerate(frames):
+        sw._decode(sps, pps, f, i == 0)
+    assert "broken=0" in sw.summary()
+    sw._thread = object()                          # no worker: let it fill
+    for _ in range(sw._QUEUE + 3):
+        sw.submit(sps, pps, frames[1], False)
+    sw.submit(sps, pps, frames[1], False)          # skipping to a keyframe
+    while not sw._q.empty():                       # the worker catches up
+        sw._q.get_nowait()
+    sw.submit(sps, pps, frames[0], True)           # a keyframe ends the skip
+    assert sw.behind == 4 and not sw._skip_to_key
+
+
+def test_swcheck_line_through_video_diag(monkeypatch):
+    class _Fake:
+        def __init__(self, on_broken):
+            self.on_broken = on_broken
+
+        def submit(self, *a):
+            pass
+
+        def summary(self):
+            return "swcheck frames=1 broken=0"
+
+    monkeypatch.setattr(kc, "SwCheck", _Fake)
+    lines: list[str] = []
+    t = [0.0]
+    d = VideoDiag(lines.append, lambda: t[0], swcheck=True, on_broken=print)
+    assert d._swcheck.on_broken is print
+    t[0] = 11.0
+    d.note_au(1, [b"\x41\x9a"], False)
+    assert "10s swcheck frames=1 broken=0" in lines
+
+
+def test_repair_asks_for_a_keyframe_at_most_every_5s(monkeypatch):
+    import isharescreen.proxy.session as sess_mod
+    s = sess_mod.Session.__new__(sess_mod.Session)
+    calls = []
+    s.request_fir = lambda tile=None: calls.append(tile)
+    t = [1000.0]
+    monkeypatch.setattr(sess_mod.time, "monotonic", lambda: t[0])
+    s._swcheck_repair(False)
+    t[0] += 2
+    s._swcheck_repair(True)
+    t[0] += 4
+    s._swcheck_repair(True)
+    assert calls == [None, None] and s.swcheck_firs == 2

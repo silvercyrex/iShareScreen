@@ -135,6 +135,14 @@ _VIDEO_DIAG = os.environ.get("ISS_VIDEO_DIAG", "1") != "0"
 # line (decode errors, bottom-row brightness; numbers only). At most one per
 # 3 s, off the receive path. ISS_WT_KEYCHECK=0 turns it off.
 _KEYCHECK = os.environ.get("ISS_WT_KEYCHECK", "1") != "0"
+# HPG fork: every frame decoded in software for a "10s swcheck" line (test
+# switch, off by default: up to a core during heavy motion), and with
+# ISS_WT_SWCHECK_FIR=1 a fresh keyframe asked for when a frame decodes broken
+# (at most one per _SWCHECK_FIR_GAP_S). WS1906's encoder writes slices a few
+# bytes short; the damage stays until that area is redrawn.
+_SWCHECK = os.environ.get("ISS_WT_SWCHECK", "0") == "1"
+_SWCHECK_FIR = os.environ.get("ISS_WT_SWCHECK_FIR", "0") == "1"
+_SWCHECK_FIR_GAP_S = 5.0
 
 # Apple's AVC stream uses a 13-bit picture-order counter (wrap at 8192).
 # Leave enough room for a FIR round-trip and fresh intra delivery before
@@ -966,6 +974,25 @@ class Session:
             gate.mark_decode_error(tile_idx)
             self._send_fir_for_tile(tile_idx)
 
+    _swcheck_fir_t: float = -1e9
+    swcheck_firs: int = 0
+
+    def _swcheck_repair(self, is_key: bool) -> None:
+        """HPG fork (ISS_WT_SWCHECK_FIR=1): a frame decoded broken in the
+        software check, so ask the Mac for a fresh keyframe, at most one per
+        _SWCHECK_FIR_GAP_S. Runs on the check's thread."""
+        now = time.monotonic()
+        if now - self._swcheck_fir_t < _SWCHECK_FIR_GAP_S:
+            return
+        self._swcheck_fir_t = now
+        self.swcheck_firs += 1
+        log.info("%sswcheck repair: broken %s, keyframe asked for (#%d)",
+                 _DIAG_PREFIX, "keyframe" if is_key else "frame", self.swcheck_firs)
+        try:
+            self.request_fir(None)
+        except Exception as e:
+            log.debug("swcheck repair FIR failed: %s", e)
+
     def set_rctl_cap(self, kbps: Optional[int]) -> None:
         """HPG fork: ceiling for the RCTL bandwidth estimate sent to the Mac
         (None = no ceiling). No effect unless RCTL is on (ISS_RCTL=1)."""
@@ -1588,8 +1615,10 @@ class Session:
         self._avc_cfg_sps = burst.sps or b""
         if _VIDEO_DIAG and self._video_codec == "avc":
             try:
-                self._vdiag = VideoDiag(lambda t: log.info("%s%s", _DIAG_PREFIX, t),
-                                        keycheck=_KEYCHECK)
+                self._vdiag = VideoDiag(
+                    lambda t: log.info("%s%s", _DIAG_PREFIX, t),
+                    keycheck=_KEYCHECK, swcheck=_SWCHECK or _SWCHECK_FIR,
+                    on_broken=self._swcheck_repair if _SWCHECK_FIR else None)
                 self._vdiag.note_config(burst.sps, next(iter(burst.all_pps.values()), None))
                 self._vdiag.note_burst(burst.tile_nalus, burst.last_idr)
             except Exception:

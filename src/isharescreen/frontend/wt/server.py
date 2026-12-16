@@ -1655,17 +1655,20 @@ class WebTransportBridge:
         logged.add(sps)
         log.info("video diag: browser sps %s", sps_summary(sps))
 
-    def _kf_line_due(self, who: str) -> Optional[int]:
-        """At most one keyframe byte-match line a second per side (the log
-        filter keeps 40 lines / 10 s). Returns how many were left out since
-        the last line, or None to leave this one out."""
+    def _kf_line_due(self, who: str, seq: int) -> Optional[int]:
+        """One keyframe byte-match line per new keyframe and side: a replay
+        of the same keyframe (the cached one sent again after a decoder
+        reset) is left out, and so is anything within 0.2 s of the last line
+        (a safety net; the log filter keeps 40 lines / 10 s). Returns how
+        many were left out since the last line, or None to leave this one
+        out."""
         state = self.__dict__.setdefault("_kf_line_state", {})
-        last, skipped = state.get(who, (-1e9, 0))
+        last_t, last_seq, skipped = state.get(who, (-1e9, None, 0))
         now = time.monotonic()
-        if now - last < 1.0:
-            state[who] = (last, skipped + 1)
+        if seq == last_seq or now - last_t < 0.2:
+            state[who] = (last_t, last_seq, skipped + 1)
             return None
-        state[who] = (now, 0)
+        state[who] = (now, seq, 0)
         return skipped
 
     def _log_kf_sent(self, seq: int, au_bytes: bytes) -> None:
@@ -1673,7 +1676,7 @@ class WebTransportBridge:
         sets included); the page reports the same for what it decodes."""
         if not _VIDEO_DIAG:
             return
-        skipped = self._kf_line_due("sent")
+        skipped = self._kf_line_due("sent", seq)
         if skipped is not None:
             log.info("video diag: kf sent seq=%d kf_bytes=%d crc=%08x skipped=%d",
                      seq, len(au_bytes), zlib.crc32(au_bytes), skipped)
@@ -1688,7 +1691,7 @@ class WebTransportBridge:
         except (TypeError, ValueError):
             return
         sid = getattr(viewer, "session_id", 0)
-        skipped = self._kf_line_due("browser%s" % sid)
+        skipped = self._kf_line_due("browser%s" % sid, seq)
         if skipped is not None:
             log.info("video diag: kf browser[%s] seq=%d kf_bytes=%d crc=%08x skipped=%d",
                      sid, seq, size, crc, skipped)

@@ -429,7 +429,8 @@ class VideoDiag:
 
     def __init__(self, emit: Callable[[str], None],
                  clock: Callable[[], float] = time.monotonic,
-                 keycheck: bool = False) -> None:
+                 keycheck: bool = False, swcheck: bool = False,
+                 on_broken: Optional[Callable[[bool], None]] = None) -> None:
         self._emit = emit
         self._clock = clock
         self._early = 0
@@ -454,6 +455,11 @@ class VideoDiag:
         if keycheck:
             from .keycheck import KeyCheck
             self._keycheck = KeyCheck(emit)
+        # every frame decoded in software, see keycheck.SwCheck
+        self._swcheck = None
+        if swcheck:
+            from .keycheck import SwCheck
+            self._swcheck = SwCheck(on_broken)
 
     def _reset_window(self) -> None:
         self.w_aus = 0
@@ -593,6 +599,8 @@ class VideoDiag:
             self._last_key_t = now
             if self._keycheck is not None:
                 self._keycheck.submit(*self._params, nalus)
+        if self._swcheck is not None:
+            self._swcheck.submit(*self._params, nalus, is_key)
         self.maybe_summary()
 
     def _note_refs(self, ssrc: int, nal: bytes) -> None:
@@ -685,6 +693,8 @@ class VideoDiag:
                     c16["st_missing"] + c16["lt_missing"]))
             for sim in self._sims:
                 sim.counts = Counter()
+        if self._swcheck is not None:
+            self._emit("10s " + self._swcheck.summary())
         self._reset_window()
 
 

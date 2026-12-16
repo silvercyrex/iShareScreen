@@ -146,7 +146,20 @@ helping a person in their own session, and IT working in a separate session.
   `video diag: kf browser[n] …` (what the page decodes) give each
   keyframe's length and CRC32. For WS1906's green bar at the bottom, which
   every browser shows with whole frames and no decode error.
-  `ISS_WT_KEYCHECK=0` turns the software decode off.
+  `ISS_WT_KEYCHECK=0` turns the software decode off. The keycheck line's
+  `short=` is how many bytes libav read past the end of the slice data.
+- Test switches for the same fault, off by default. `ISS_WT_SWCHECK=1`
+  decodes every frame in software on its own thread (it skips to the next
+  keyframe if it falls behind) and adds `video diag: 10s swcheck …`: frames,
+  broken frames and keyframes, the macroblock rows the errors sit in, bytes
+  short, the last broken slice's final four bytes and frames skipped.
+  `ISS_WT_SWCHECK_FIR=1` (implies the check) asks the Mac for a fresh
+  keyframe when a frame decodes broken, at most one per 5 s, logged as
+  `video diag: swcheck repair …`. WS1906 (Intel UHD 630) writes slices that
+  end a few bytes short; libav breaks only the last macroblock, the
+  browsers' hardware decoders a longer run, and the damage stays until that
+  area is redrawn. Keyframe byte-match lines: one per new keyframe, replays
+  of the cached one left out.
 - Mouse positions come from `mousemove` only. Sending Chrome's earlier
   `pointerrawupdate` positions too (5222917) saved ~8 ms on the LAN, but in
   the viewer embedded in the status page on Windows the two events disagreed
@@ -318,6 +331,7 @@ helping a person in their own session, and IT working in a separate session.
   `ISS_RCTL` (off), `ISS_WT_RCTL_SHARE` (0.8), `ISS_WT_RCTL_MIN_KBPS` (800),
   `ISS_GIL_SWITCH_MS` (0.5), `ISS_BROWSER_NO_REORDER` (on),
   `ISS_BROWSER_SPS_REFS` (unset; `keep`), `ISS_WT_KEYCHECK` (on),
+  `ISS_WT_SWCHECK` (off), `ISS_WT_SWCHECK_FIR` (off),
   `ISS_NACK` (off), `ISS_AVC_REPAIR_WAIT_MS` (10), `ISS_MEDIA_DEAD`
   (`reoffer`; `end` ends the session after 48 s).
 
