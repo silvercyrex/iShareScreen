@@ -440,6 +440,8 @@ class VideoDiag:
         self.total_aus = 0
         self.total_keys = 0
         self.total_firs = 0
+        self.total_groups = 0
+        self.total_unmapped = 0
         self._first_key_t: Optional[float] = None
         self._last_key_t: Optional[float] = None
         self._sps_seen: set[bytes] = set()
@@ -542,6 +544,7 @@ class VideoDiag:
         """One RTP timestamp group as it arrives, before any drop: packet
         count, payload bytes and the number of sequence gaps in it."""
         self.w_groups += 1
+        self.total_groups += 1
         (self.w_seen_ok if mapped else self.w_seen_unmapped).add(ssrc)
         self.w_max_pkts = max(self.w_max_pkts, packets)
         if gaps:
@@ -555,6 +558,8 @@ class VideoDiag:
         """An AU the session dropped: 'unmapped', 'incomplete', 'empty',
         'repair' (gaps left after the repair wait) or 'nomarker'."""
         self.w_drop[reason] += 1
+        if reason == "unmapped":
+            self.total_unmapped += 1
 
     def note_au(self, ssrc: int, nalus: list[bytes], is_key: bool) -> None:
         now = self._clock()

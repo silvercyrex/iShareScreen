@@ -997,11 +997,32 @@ class Session:
         cur = self._layout_payload_logged[10:14]
         vd = self._vdiag
         return ("stream=%dx%d layout=%dx%d displays=%d layout_current=%s "
-                "keyframes=%d aus=%d fbu_video=%d" % (
+                "keyframes=%d aus=%d groups=%d unmapped=%d fbu_video=%d" % (
                     sw, sh, bw, bh, len(self._display_rects or []),
                     cur.hex() if len(cur) == 4 else "-",
                     vd.total_keys if vd else 0, vd.total_aus if vd else 0,
+                    vd.total_groups if vd else 0, vd.total_unmapped if vd else 0,
                     getattr(self, "_fbu_video_rects", 0)))
+
+    def _probe_reoffer(self) -> None:
+        """After a screen switch: offer the media session again and ask for a
+        keyframe, unless the layout handler just did (a size change)."""
+        if time.monotonic() - getattr(self, "_last_reoffer_t", 0.0) < 2.0:
+            return
+        self._send_cursor_rearm()
+        self._schedule_post_layout_arm()
+
+    def _probe_video_flows(self, wait_s: float) -> bool:
+        """True once new frames reach the session within `wait_s`."""
+        vd = self._vdiag
+        start = vd.total_aus if vd else 0
+        end = time.monotonic() + wait_s
+        while time.monotonic() < end:
+            time.sleep(1.0)
+            vd = self._vdiag
+            if vd is not None and vd.total_aus > start:
+                return True
+        return False
 
     def _screen_probe(self) -> None:
         from .protocol.negotiation import build_set_display_msg
@@ -1021,6 +1042,7 @@ class Session:
         main = next((r for r in rects if r.main), rects[0])
         other = next(r for r in rects if r is not main)
         log.info("%sprobe start %s", _DIAG_PREFIX, self._probe_state())
+        back = build_set_display_msg(False, main.display_id)
         for name, combine, did in (("all", True, 0),
                                    ("other id=%d" % other.display_id, False, other.display_id),
                                    ("main id=%d" % main.display_id, False, main.display_id)):
@@ -1028,8 +1050,25 @@ class Session:
                 return
             self._input._send(build_set_display_msg(combine, did))
             log.info("%sprobe sent %s", _DIAG_PREFIX, name)
-            time.sleep(_PROBE_STEP_S)
-            log.info("%sprobe after %s %s", _DIAG_PREFIX, name, self._probe_state())
+            # rc7 on WS1906: after a switch to the other screen no video came
+            # at all. Offer the media session again after every step, and
+            # if frames still don't come, go back to the main screen and stop.
+            time.sleep(2.0)
+            self._probe_reoffer()
+            flowing = self._probe_video_flows(8.0)
+            if flowing:
+                time.sleep(max(0.0, _PROBE_STEP_S - 10.0))
+            log.info("%sprobe after %s video=%s %s", _DIAG_PREFIX, name,
+                     "yes" if flowing else "no", self._probe_state())
+            if not flowing:
+                self._input._send(back)
+                time.sleep(2.0)
+                self._probe_reoffer()
+                log.info("%sprobe stopped: no video after %s; back on main, "
+                         "video=%s %s", _DIAG_PREFIX, name,
+                         "yes" if self._probe_video_flows(10.0) else "no",
+                         self._probe_state())
+                return
         log.info("%sprobe done", _DIAG_PREFIX)
 
     _swcheck_fir_t: float = -1e9

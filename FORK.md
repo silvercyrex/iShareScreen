@@ -167,7 +167,10 @@ helping a person in their own session, and IT working in a separate session.
   msg 0x0d, which the fork otherwise never sends), 20 s apart, and logs
   `video diag: probe …` with the stream size, layout and keyframes after
   each step. This connection's view only; the Mac's display setup is not
-  touched.
+  touched. After every step it offers the media session again (0x1c) and
+  asks for a keyframe; if no frames come within 8 s it switches back to the
+  main screen, offers again and stops ("probe stopped: …"). On WS1906 (rc7)
+  the switch to the other screen left the stream without video.
 - Mouse positions come from `mousemove` only. Sending Chrome's earlier
   `pointerrawupdate` positions too (5222917) saved ~8 ms on the LAN, but in
   the viewer embedded in the status page on Windows the two events disagreed

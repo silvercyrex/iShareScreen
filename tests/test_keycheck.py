@@ -255,11 +255,14 @@ def test_set_display_msg_bytes():
     assert build_set_display_msg(False, 722494358).hex() == "0d0000002b106396"
 
 
-def test_probe_sends_all_then_each_screen(monkeypatch, caplog):
+def _probe_session(monkeypatch, frames_after_step):
+    """A session with WS1906's two screens; `frames_after_step(i)` says
+    whether frames arrive after the i-th SetDisplayMessage."""
     import isharescreen.proxy.session as sess_mod
     from isharescreen.proxy.protocol.rfb import DisplayRect
     s = sess_mod.Session.__new__(sess_mod.Session)
-    sent = []
+    sent, reoffers = [], []
+    t = [0.0]
 
     class _In:
         def _send(self, b):
@@ -267,22 +270,51 @@ def test_probe_sends_all_then_each_screen(monkeypatch, caplog):
 
     s._input = _In()
     s._connected = True
-    s._display_rects = [DisplayRect(1104977154, 0, 0, 2560, 1440),
+    s._display_rects = [DisplayRect(722473620, 0, 0, 2560, 1440),
                         DisplayRect(722494358, 2560, 0, 2560, 1440, main=True)]
     s._vdiag = VideoDiag(lambda _l: None)
     s._vdiag.total_keys = 1
     s._layout_payload_logged = bytes.fromhex("0005140005a0140005a0ffffffff0000000c0002")
     monkeypatch.setattr(s, "_stream_size", lambda: (2560, 1440))
     monkeypatch.setattr(s, "_backing_dims", lambda: (5120, 1440))
-    monkeypatch.setattr(sess_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(s, "_send_cursor_rearm", lambda: None)
+    monkeypatch.setattr(s, "_schedule_post_layout_arm", lambda: reoffers.append(len(sent)))
+    monkeypatch.setattr(sess_mod.time, "monotonic", lambda: t[0])
+
+    def _sleep(d):
+        t[0] += d
+        if frames_after_step(len(sent)):
+            s._vdiag.total_aus += 1
+    monkeypatch.setattr(sess_mod.time, "sleep", _sleep)
+    return s, sent, reoffers
+
+
+def test_probe_sends_all_then_each_screen(monkeypatch, caplog):
+    s, sent, reoffers = _probe_session(monkeypatch, lambda _n: True)
     with caplog.at_level(logging.INFO):
         s._screen_probe()
-    assert sent == ["0d01000000000000", "0d00000041dc9d02", "0d0000002b106396"]
+    assert sent == ["0d01000000000000", "0d0000002b101294", "0d0000002b106396"]
+    assert reoffers == [1, 2, 3]                  # media offered again each step
     lines = [m for m in caplog.messages if m.startswith("video diag: probe")]
     assert lines[0].startswith("video diag: probe start stream=2560x1440 layout=5120x1440 "
                                "displays=2 layout_current=ffffffff")
+    assert "video diag: probe after all video=yes " in lines[2]
     assert lines[-1] == "video diag: probe done" and len(lines) == 8
     assert all(len(l) <= 300 and _ALLOWED.match(l) and "key=" not in l for l in lines)
+
+
+def test_probe_stops_and_goes_back_when_video_stops(monkeypatch, caplog):
+    # frames stop after the switch to the other screen (step 2), as on WS1906
+    s, sent, reoffers = _probe_session(monkeypatch, lambda n: n != 2)
+    with caplog.at_level(logging.INFO):
+        s._screen_probe()
+    assert sent == ["0d01000000000000", "0d0000002b101294", "0d0000002b106396"]
+    lines = [m for m in caplog.messages if m.startswith("video diag: probe")]
+    assert any("probe after other id=722473620 video=no" in l for l in lines)
+    assert lines[-1].startswith("video diag: probe stopped: no video after other "
+                                "id=722473620; back on main, video=yes")
+    assert reoffers == [1, 2, 3] and "probe done" not in " ".join(lines)
+    assert all(len(l) <= 300 and _ALLOWED.match(l) for l in lines)
 
 
 def test_probe_skips_a_one_screen_mac(monkeypatch, caplog):
