@@ -131,6 +131,10 @@ _PASSTHROUGH_LOCAL_DECODE = os.environ.get("ISS_WT_LOCAL_DECODE", "0") == "1"
 
 # HPG fork: "video diag:" lines (what the Mac's H.264 stream holds). ISS_VIDEO_DIAG=0 turns them off.
 _VIDEO_DIAG = os.environ.get("ISS_VIDEO_DIAG", "1") != "0"
+# HPG fork: keyframes decoded again in software for a "video diag: keycheck"
+# line (decode errors, bottom-row brightness; numbers only). At most one per
+# 3 s, off the receive path. ISS_WT_KEYCHECK=0 turns it off.
+_KEYCHECK = os.environ.get("ISS_WT_KEYCHECK", "1") != "0"
 
 # Apple's AVC stream uses a 13-bit picture-order counter (wrap at 8192).
 # Leave enough room for a FIR round-trip and fresh intra delivery before
@@ -1584,7 +1588,8 @@ class Session:
         self._avc_cfg_sps = burst.sps or b""
         if _VIDEO_DIAG and self._video_codec == "avc":
             try:
-                self._vdiag = VideoDiag(lambda t: log.info("%s%s", _DIAG_PREFIX, t))
+                self._vdiag = VideoDiag(lambda t: log.info("%s%s", _DIAG_PREFIX, t),
+                                        keycheck=_KEYCHECK)
                 self._vdiag.note_config(burst.sps, next(iter(burst.all_pps.values()), None))
                 self._vdiag.note_burst(burst.tile_nalus, burst.last_idr)
             except Exception:

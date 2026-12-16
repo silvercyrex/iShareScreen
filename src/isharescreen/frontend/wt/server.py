@@ -39,6 +39,7 @@ import socket
 import sys
 import threading
 import time
+import zlib
 from collections import deque
 from pathlib import Path
 from typing import Optional
@@ -1654,6 +1655,44 @@ class WebTransportBridge:
         logged.add(sps)
         log.info("video diag: browser sps %s", sps_summary(sps))
 
+    def _kf_line_due(self, who: str) -> Optional[int]:
+        """At most one keyframe byte-match line a second per side (the log
+        filter keeps 40 lines / 10 s). Returns how many were left out since
+        the last line, or None to leave this one out."""
+        state = self.__dict__.setdefault("_kf_line_state", {})
+        last, skipped = state.get(who, (-1e9, 0))
+        now = time.monotonic()
+        if now - last < 1.0:
+            state[who] = (last, skipped + 1)
+            return None
+        state[who] = (now, 0)
+        return skipped
+
+    def _log_kf_sent(self, seq: int, au_bytes: bytes) -> None:
+        """HPG fork: length and CRC32 of each keyframe as sent (parameter
+        sets included); the page reports the same for what it decodes."""
+        if not _VIDEO_DIAG:
+            return
+        skipped = self._kf_line_due("sent")
+        if skipped is not None:
+            log.info("video diag: kf sent seq=%d kf_bytes=%d crc=%08x skipped=%d",
+                     seq, len(au_bytes), zlib.crc32(au_bytes), skipped)
+
+    def _log_kf_received(self, viewer, msg: dict) -> None:
+        if not _VIDEO_DIAG:
+            return
+        try:
+            seq = int(msg.get("seq", -1))
+            size = int(msg.get("bytes", -1))
+            crc = int(msg.get("crc", 0)) & 0xFFFFFFFF
+        except (TypeError, ValueError):
+            return
+        sid = getattr(viewer, "session_id", 0)
+        skipped = self._kf_line_due("browser%s" % sid)
+        if skipped is not None:
+            log.info("video diag: kf browser[%s] seq=%d kf_bytes=%d crc=%08x skipped=%d",
+                     sid, seq, size, crc, skipped)
+
     @staticmethod
     def _codec_string(session) -> str:
         """WebCodecs codec id 'avc1.PPCCLL' from the SPS (profile/constraint/
@@ -1758,6 +1797,7 @@ class WebTransportBridge:
         send_us = int(time.monotonic() * 1_000_000) & 0xFFFFFFFFFFFFFFFF
         env = _frame_envelope(au_bytes, is_key, send_us, tile_idx, seq)
         if is_key:
+            self._log_kf_sent(seq, au_bytes)
             # Cache the latest keyframe (SPS/PPS already prepended above) to
             # bootstrap late joiners on an idle host — see add_viewer.
             self._last_keyframe_env[tile_idx] = env
@@ -1891,6 +1931,9 @@ class WebTransportBridge:
             logf = log.warning if msg.get("level") == "error" else log.debug
             logf("browser[%s]: %s", getattr(viewer, "session_id", "?"),
                  clean_log_text(msg.get("msg", "")))
+            return
+        if kind == "kfcheck":
+            self._log_kf_received(viewer, msg)
             return
         if viewer is not None and viewer.read_only and kind not in (
                 "keyframe", "stats"):

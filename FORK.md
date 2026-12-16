@@ -137,6 +137,16 @@ helping a person in their own session, and IT working in a separate session.
   frame_num, references to pictures a decoder can't have, bookkeeping
   commands that point at nothing, more references held than declared, and
   frames whose reference differs between the two (`diff16`).
+- Each keyframe is also decoded once in software at the gateway, off the
+  receive path, at most one every 3 s: `video diag: keycheck …` gives
+  libav's own decode errors, the first broken macroblock (`first_err=x,y`),
+  the concealed counts and the average brightness of the bottom six
+  macroblock rows. Numbers only, nothing of the picture is kept. The bytes
+  are matched end to end as well: `video diag: kf sent …` (gateway) and
+  `video diag: kf browser[n] …` (what the page decodes) give each
+  keyframe's length and CRC32. For WS1906's green bar at the bottom, which
+  every browser shows with whole frames and no decode error.
+  `ISS_WT_KEYCHECK=0` turns the software decode off.
 - Mouse positions come from `mousemove` only. Sending Chrome's earlier
   `pointerrawupdate` positions too (5222917) saved ~8 ms on the LAN, but in
   the viewer embedded in the status page on Windows the two events disagreed
@@ -307,7 +317,7 @@ helping a person in their own session, and IT working in a separate session.
   `ISS_WT_CONGESTION` (`reno`; `cubic` was worse in the lab),
   `ISS_RCTL` (off), `ISS_WT_RCTL_SHARE` (0.8), `ISS_WT_RCTL_MIN_KBPS` (800),
   `ISS_GIL_SWITCH_MS` (0.5), `ISS_BROWSER_NO_REORDER` (on),
-  `ISS_BROWSER_SPS_REFS` (unset; `keep`),
+  `ISS_BROWSER_SPS_REFS` (unset; `keep`), `ISS_WT_KEYCHECK` (on),
   `ISS_NACK` (off), `ISS_AVC_REPAIR_WAIT_MS` (10), `ISS_MEDIA_DEAD`
   (`reoffer`; `end` ends the session after 48 s).
 

@@ -780,6 +780,30 @@ async function main() {
   // keyframe and ask for one, so the picture skips ahead instead.
   const DECODE_BACKLOG_MAX = 20;
   let lastBacklogKfT = 0;
+  // HPG fork: length and CRC32 of each keyframe handed to the decoder, so
+  // the gateway log can match it against what it sent (a green bar on
+  // WS1906 with no decode error: are the bytes the same at both ends?).
+  let crcTable = null;
+  function crc32(buf) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        crcTable[n] = c >>> 0;
+      }
+    }
+    const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function reportKf(au) {
+    try {
+      const b = au.payload instanceof Uint8Array ? au.payload : new Uint8Array(au.payload);
+      send({ type: "kfcheck", seq: au.seq ?? -1, bytes: b.length, crc: crc32(b) });
+    } catch (e) {}
+  }
   function feedAU(au) {
     if (au.isKey) awaitingKey = false;
     if (!au.isKey && decoder && decoder.decodeQueueSize > DECODE_BACKLOG_MAX) {
@@ -807,6 +831,7 @@ async function main() {
       return;
     }
     frames++;
+    if (au.isKey) reportKf(au);
     if (PROF) {
       const n = performance.now();
       if (__lastArr) {

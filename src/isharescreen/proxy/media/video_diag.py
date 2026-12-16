@@ -428,7 +428,8 @@ class VideoDiag:
     time.monotonic by default (tests pass their own)."""
 
     def __init__(self, emit: Callable[[str], None],
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 keycheck: bool = False) -> None:
         self._emit = emit
         self._clock = clock
         self._early = 0
@@ -447,6 +448,12 @@ class VideoDiag:
         self._sims: Optional[tuple] = None
         self._sim_ssrc: Optional[int] = None
         self.w_diff16 = 0
+        # HPG fork: each keyframe decoded again in software (see keycheck).
+        self._params: tuple = (None, None)
+        self._keycheck = None
+        if keycheck:
+            from .keycheck import KeyCheck
+            self._keycheck = KeyCheck(emit)
 
     def _reset_window(self) -> None:
         self.w_aus = 0
@@ -495,6 +502,7 @@ class VideoDiag:
     def note_config(self, sps: Optional[bytes], pps: Optional[bytes]) -> None:
         """The Mac's avcC config packet (0x92), once per distinct SPS."""
         if sps and pps:
+            self._params = (sps, pps)
             self._ref_params = avc_ref_params(sps, pps)
             p = self._ref_params
             self._sims = (None if p is None else
@@ -583,6 +591,8 @@ class VideoDiag:
                     "slice=%s" % (now - self._t0, self.total_aus, self.total_firs,
                                   size, _fmt(self.w_slice)))
             self._last_key_t = now
+            if self._keycheck is not None:
+                self._keycheck.submit(*self._params, nalus)
         self.maybe_summary()
 
     def _note_refs(self, ssrc: int, nal: bytes) -> None:
