@@ -1465,6 +1465,12 @@ async function main() {
 
   // --- video stream reader --------------------------------------------
   const reader = wt.incomingUnidirectionalStreams.getReader();
+  // HPG fork: a link that breaks (network gone, bridge killed) makes read()
+  // throw instead of finishing; both mean the connection is over.
+  const nextStream = () => reader.read().catch((e) => {
+    srvLog("info", `link closed: ${e && e.message || e}`);
+    return { value: undefined, done: true };
+  });
   let frames = 0, bytesReceived = 0;
   let lastDecoded = 0, lastFrames = 0, lastBytes = 0, lastT = performance.now();
   let lastSkipped = 0, slowUntil = 0;
@@ -1830,7 +1836,7 @@ async function main() {
     // buffer and pick up the next one. Only a WT session close ends the loop.
     srvLog("info", "video transport: single-stream");
     while (true) {
-      const { value: stream, done: outerDone } = await reader.read();
+      const { value: stream, done: outerDone } = await nextStream();
       if (outerDone) break;              // session closed
       if (!stream) continue;
       const r = stream.getReader();
@@ -1882,7 +1888,7 @@ async function main() {
   // newest frames rather than buffering unboundedly (bounds latency). Streams
   // can surface out of order → drainReorder() restores seq order.
   while (true) {
-    const { value: stream, done } = await reader.read();
+    const { value: stream, done } = await nextStream();
     if (done) break;
     // Read each stream in its OWN task — do NOT await it here. If we awaited,
     // a single stalled stream (opened but slow/never-FIN'd, which Safari does
