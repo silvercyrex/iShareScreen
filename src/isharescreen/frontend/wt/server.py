@@ -244,6 +244,11 @@ _MAX_SESSION_ATTEMPTS = 3      # Mac session start tries (never on bad login)
 _CLIPBOARD_MAX_CHARS = 256 * 1024   # HPG fork: clipboard text either way
 _INPUT_BUFFER_MAX = 8 * 1024 * 1024  # HPG fork: one viewer's unfinished input line
 _MAC_LOST_WAIT_S = 600.0            # HPG fork: wait this long for "reconnect"
+# HPG fork: --reconnect-after-logout tries, in seconds after the Mac dropped
+# the connection, and no automatic try when it drops again this soon after an
+# automatic return.
+_AUTO_RECONNECT_AT_S = (3.0, 8.0, 15.0)
+_AUTO_RECONNECT_QUIET_S = 60.0
 
 
 class _ViewerSession:
@@ -830,6 +835,7 @@ class WebTransportBridge:
         mac_name: str = "",
         exit_on_stdin_close: bool = False,
         clipboard: bool = False,
+        reconnect_after_logout: bool = False,
     ) -> None:
         # HPG fork: this frontend forwards the Mac's H.264 to the browsers and
         # never uses iss's own decode, so the session skips decoding the burst.
@@ -859,6 +865,13 @@ class WebTransportBridge:
         self._pw_tries_left = 3
         self._mac_name = mac_name or config.host
         self._exit_on_stdin_close = exit_on_stdin_close
+        # HPG fork: --reconnect-after-logout: when the Mac drops the
+        # connection (a sign-out does that), come back by itself to its
+        # sign-in window, never into somebody's signed-in session. Console
+        # sharing only: with --alt-session the Mac always offers a choice.
+        self._auto_reconnect = bool(reconnect_after_logout) and not config.alt_session
+        self._auto: Optional[dict] = None   # the running automatic return
+        self._auto_back_t = -1e9            # when one last brought the Mac back
         self._pending: set = set()
         self._controller = None          # the one viewer allowed to send input
         self._owner = None               # first admitted, non-joiner viewer
@@ -1479,13 +1492,17 @@ class WebTransportBridge:
         for v in list(self.viewers):
             self._ask_password(v, error=reason)
 
-    def _start_session_thread(self) -> None:
+    def _start_session_thread(self, auto: bool = False) -> None:
         """Off-loop: do the slow SRP+RFB+burst dance, then install
         encoder + start the pump thread. Runs once per bridge
-        lifecycle (cleared in _teardown_session)."""
+        lifecycle (cleared in _teardown_session). `auto`: one try of the
+        automatic return after a lost connection (shares nothing when
+        somebody is signed in at the Mac)."""
         try:
             log.info("starting iss session (%s)", self._config.host)
-            session = Session(self._config)
+            cfg = (dataclasses.replace(self._config, refuse_occupied=True)
+                   if auto else self._config)
+            session = Session(cfg)
             session.connect()
             # Pass-through: forward Apple's H.264 access units straight to
             # viewers — NO compose, NO re-encode. The native decoder still runs
@@ -1559,6 +1576,9 @@ class WebTransportBridge:
             # don't heal on retry either. Other failures get bounded retries.
             from ...proxy.protocol.auth import AuthError as _AuthError
             if isinstance(e, _AuthError):
+                if auto and self._loop is not None:
+                    log.error("automatic reconnect: login refused; no more tries")
+                    self._loop.call_soon_threadsafe(self._auto_cancel)
                 log.error("Mac login failed: %s", e)
                 if self._password_from_page:
                     self._pw_tries_left -= 1
@@ -1567,6 +1587,14 @@ class WebTransportBridge:
                             self._password_refused, "wrong user name or password")
                         return
                 self.stop(f"Mac login failed: {e}", exit_code=2)
+                return
+            if auto:
+                # HPG fork: the automatic return counts its own tries.
+                from ...proxy.protocol.negotiation import SessionOccupied
+                self._session_attempts -= 1
+                if self._loop is not None:
+                    self._loop.call_soon_threadsafe(
+                        self._auto_try_failed, isinstance(e, SessionOccupied), str(e))
                 return
             if "session-select" in str(e):
                 log.error("session start refused: %s", e)
@@ -2241,14 +2269,37 @@ class WebTransportBridge:
         change, but also when the person at the Mac ends the sharing, and the
         bridge cannot tell which, so it does not log in again by itself: the
         viewers are told, and the controlling viewer can reconnect with one
-        click (the same login). Nobody reconnecting for 10 minutes ends it."""
+        click (the same login). Nobody reconnecting for 10 minutes ends it.
+
+        With --reconnect-after-logout (a sign-out also drops the connection)
+        it tries by itself, but only into the sign-in window or the login
+        account's own session: see _auto_try."""
         self._mac_lost = True
-        log.warning("the Mac closed the screen sharing connection; waiting for "
-                    "the viewer to reconnect")
         threading.Thread(target=self._teardown_session,
                          name="wt-session-lost", daemon=True).start()
+        msg = {"type": "mac_lost"}
+        auto = getattr(self, "_auto_reconnect", False) and self._has_controller()
+        now = time.monotonic()
+        if auto and now - getattr(self, "_auto_back_t", -1e9) < _AUTO_RECONNECT_QUIET_S:
+            # The login account's own session gives no prompt, so a second
+            # drop this soon may be the sharing ended by hand: ask instead.
+            log.warning("automatic reconnect: not trying, the Mac closed the "
+                        "connection again within %d s of an automatic return",
+                        _AUTO_RECONNECT_QUIET_S)
+            auto = False
+        if auto:
+            tries = len(_AUTO_RECONNECT_AT_S)
+            log.warning("the Mac closed the screen sharing connection; "
+                        "connecting again by itself (%d tries)", tries)
+            self._auto = {"try": 0, "lost_t": now, "handle": None,
+                          "occupied": False, "manual": False}
+            self._auto_schedule_next()
+            msg = {"type": "mac_lost", "auto": True, "try": 1, "tries": tries}
+        else:
+            log.warning("the Mac closed the screen sharing connection; waiting "
+                        "for the viewer to reconnect")
         for v in list(self.viewers):
-            v.send_control({"type": "mac_lost"})
+            v.send_control(msg)
         loop = self._loop
         if loop is not None:
             self._mac_lost_handle = loop.call_later(_MAC_LOST_WAIT_S, self._mac_lost_expired)
@@ -2273,6 +2324,10 @@ class WebTransportBridge:
         """On the loop: a new Mac session is up while the bridge was waiting
         after a lost connection; every viewer's page drops its notice."""
         self._mac_lost_reconnecting = False
+        if getattr(self, "_auto", None) is not None:
+            log.info("automatic reconnect: the Mac is back (try %d)", self._auto["try"])
+            self._auto_back_t = time.monotonic()
+            self._auto_cancel()
         if self._clear_mac_lost():
             log.info("Mac session is back; the reconnect wait is over")
         for v in list(self.viewers):
@@ -2284,7 +2339,98 @@ class WebTransportBridge:
         log.info("viewer asked to reconnect to the Mac")
         # The other viewers' pages are told by _mac_back once it is up.
         self._mac_lost_reconnecting = True
+        a = getattr(self, "_auto", None)
+        if a is not None and a["handle"] is None:
+            # An automatic try is running: it either brings the Mac back, or
+            # _auto_try_failed starts this ordinary reconnect after it.
+            a["manual"] = True
+            return
+        self._auto_cancel()
         self._restart_session("wt-session-macreconnect")
+
+    # -- HPG fork: automatic return after a sign-out (--reconnect-after-logout)
+
+    def _has_controller(self) -> bool:
+        v = getattr(self, "_controller", None)
+        return v is not None and v in self.viewers and not v.read_only
+
+    def _auto_cancel(self) -> None:
+        a, self._auto = getattr(self, "_auto", None), None
+        if a is not None and a["handle"] is not None:
+            a["handle"].cancel()
+
+    def _auto_schedule_next(self) -> None:
+        """On the loop: the next try at its time after the loss (at once if
+        that has passed while the last try ran), or give up."""
+        a = self._auto
+        done = a["try"]
+        if done >= len(_AUTO_RECONNECT_AT_S):
+            self._auto_give_up()
+            return
+        delay = max(0.0, a["lost_t"] + _AUTO_RECONNECT_AT_S[done] - time.monotonic())
+        a["handle"] = self._loop.call_later(delay, self._auto_try)
+
+    def _auto_try(self) -> None:
+        """On the loop: one try, with the same login. If somebody is signed
+        in at the Mac, it offers a session choice; the try leaves it
+        unanswered and shares nothing (SessionOccupied)."""
+        a = self._auto
+        if a is None:
+            return
+        a["handle"] = None
+        if (not getattr(self, "_mac_lost", False) or self._stop_event is None
+                or self._stop_event.is_set()):
+            self._auto = None
+            return
+        if not self._has_controller():
+            log.info("automatic reconnect: stopped, no controlling viewer")
+            self._auto = None
+            for v in list(self.viewers):
+                v.send_control({"type": "mac_lost"})
+            return
+        with self._viewers_lock:
+            busy = self._session is not None or self._session_starting
+            if not busy:
+                self._session_starting = True
+        if busy:                  # the old session is still being torn down
+            a["handle"] = self._loop.call_later(1.0, self._auto_try)
+            return
+        a["try"] += 1
+        tries = len(_AUTO_RECONNECT_AT_S)
+        log.info("automatic reconnect: try %d of %d", a["try"], tries)
+        for v in list(self.viewers):
+            v.send_control({"type": "mac_lost", "auto": True,
+                            "try": a["try"], "tries": tries})
+        threading.Thread(target=self._start_session_thread, kwargs={"auto": True},
+                         name="wt-session-auto", daemon=True).start()
+
+    def _auto_try_failed(self, occupied: bool, err: str) -> None:
+        a = self._auto
+        if a is None:
+            return
+        if a["manual"]:
+            self._auto = None
+            self._restart_session("wt-session-macreconnect")
+            return
+        if not getattr(self, "_mac_lost", False):
+            self._auto = None
+            return
+        a["occupied"] = occupied
+        if occupied:
+            log.info("automatic reconnect: try %d: somebody is signed in at "
+                     "the Mac; not sharing", a["try"])
+        else:
+            log.warning("automatic reconnect: try %d failed: %s", a["try"], err)
+        self._auto_schedule_next()
+
+    def _auto_give_up(self) -> None:
+        a, self._auto = self._auto, None
+        log.warning("automatic reconnect: gave up after %d tries (%s)", a["try"],
+                    "somebody is signed in at the Mac" if a["occupied"]
+                    else "the Mac's screen did not come back")
+        for v in list(self.viewers):
+            v.send_control({"type": "mac_lost", "auto": True, "gave_up": True,
+                            "occupied": a["occupied"]})
 
     def _display_scale(self) -> float:
         """Numeric display scale from --hidpi: auto/on → 2×, off → 1×, or a

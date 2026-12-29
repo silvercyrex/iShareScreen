@@ -360,6 +360,12 @@ class SessionConfig:
     # user (no SessionSelect prompt) or with alt_session.
     share_without_asking: bool = False
 
+    # HPG fork: if the Mac offers a SessionSelect choice (somebody other than
+    # the login account is signed in at its screen), share nothing and raise
+    # SessionOccupied. Set by the browser bridge for its automatic return
+    # after a sign-out (--reconnect-after-logout).
+    refuse_occupied: bool = False
+
     # HPG fork: the frontend forwards Apple's H.264 to a browser and does not
     # use iss's own decode (ISS_WT_LOCAL_DECODE off). Then only the burst's
     # leading keyframe is decoded at connect (it sets the quality gate's
@@ -1929,6 +1935,7 @@ class Session:
             share_without_asking=cfg.share_without_asking,
             on_session_choice=cfg.on_session_choice,
             recorder=self._recorder,
+            refuse_occupied=cfg.refuse_occupied,
         )
 
         # Persist the post-auth transport key next to the pcap (sibling

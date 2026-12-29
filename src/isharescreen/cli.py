@@ -166,6 +166,13 @@ def _make_parser() -> argparse.ArgumentParser:
         "brings it back); never for view-only (default off)",
     )
     g.add_argument(
+        "--reconnect-after-logout", action="store_true",
+        help="browser: when the Mac drops the connection (a sign-out does), "
+        "connect again by itself, up to 3 tries, but only to its sign-in "
+        "window or this account's own session, never into somebody else's "
+        "(not with --alt-session; default off)",
+    )
+    g.add_argument(
         "--ask-password", action="store_true",
         help="desktop viewer: ask for the Mac password in a small window, "
         "connect from there (3 tries), then open the video window",
@@ -711,6 +718,7 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
         password_from_page=args.app and not config.password,
         mac_name=args.connection_name or args.host or config.host,
         clipboard=args.clipboard == "text",
+        reconnect_after_logout=args.reconnect_after_logout,
     )
 
 

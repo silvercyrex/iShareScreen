@@ -332,6 +332,15 @@ helping a person in their own session, and IT working in a separate session.
   showing the last picture; nobody reconnecting for 10 minutes ends it.
   A session that comes back any other way (a new viewer link, a resolution
   change) ends that wait too, and every viewer's notice clears.
+- `--reconnect-after-logout` (off by default; console sharing only, not with
+  `--alt-session`): a sign-out on the Mac also closes its viewers, so the
+  bridge connects again by itself, 3, 8 and 15 s after the loss, with the
+  same login and only while a controlling viewer is there. If the Mac then
+  offers a session choice, somebody is signed in at its screen: the try
+  leaves that unanswered and shares nothing. After the last try the page
+  offers Reconnect as before. A refused login ends it at once, and a drop
+  within 60 s of an automatic return is not retried (it may be somebody
+  ending the sharing, which looks the same).
 - While nothing is forwarded for over 10 s, the log says where video stops
   ("video stall …": UDP packets in, decrypt ok/failed, drops by reason).
 

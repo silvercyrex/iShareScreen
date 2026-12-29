@@ -65,6 +65,9 @@
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     user-select: text; -webkit-user-select: text;
   }
+  /* A message (not the plain "Connected") gets the width it needs: the
+     buttons move to the next row rather than cutting it off. */
+  #status:not(.ok) { flex-basis: auto; max-width: 100%; }
   #status.ok { color: #cfd2d6; }
   #status.err { color: #ffb4b4; }
   #unmute, #res, #disp {
@@ -976,6 +979,7 @@ async function main() {
   const clipBtn = document.getElementById("clip-btn");
   const reconnectBtn = document.getElementById("reconnect-btn");
   let macLost = false;
+  let macLostMsg = "", macLostKlass = "err";   // HPG fork: what the bar says meanwhile
   reconnectBtn.addEventListener("click", (e) => {
     e.preventDefault();
     reconnectBtn.style.display = "none";
@@ -1019,9 +1023,20 @@ async function main() {
         } else if (m.type === "mac_lost") {
           // HPG fork: the Mac closed the connection (a settings change, or
           // the person at the Mac ended the sharing). The controller decides.
+          // With --reconnect-after-logout the bridge first tries by itself
+          // (auto + try/tries), then gives up (gave_up) with the button.
           macLost = true;
-          setStatus("The Mac closed the screen sharing connection.", "err");
-          reconnectBtn.style.display = readOnly ? "none" : "";
+          const trying = m.auto && !m.gave_up;
+          macLostMsg = trying
+            ? `The Mac closed the screen, probably because somebody signed out. `
+              + `Connecting again (try ${m.try} of ${m.tries})…`
+            : m.gave_up
+              ? "The Mac's screen did not come back."
+                + (m.occupied ? " Somebody may be signed in there." : "")
+              : "The Mac closed the screen sharing connection.";
+          macLostKlass = trying ? "" : "err";
+          setStatus(macLostMsg, macLostKlass);
+          reconnectBtn.style.display = readOnly || trying ? "none" : "";
         } else if (m.type === "mac_back") {
           // A new Mac session is up (someone reconnected, or it was started
           // another way): every viewer drops the notice and the button.
@@ -1470,7 +1485,7 @@ async function main() {
     // not changing (a login window), which is not a fault. Only a viewer that
     // is waiting for a resync keyframe is shown as a problem.
     const catchingUp = !!serverStats.resyncing;
-    const klass = catchingUp || macLost ? "err" : "ok";
+    const klass = macLost ? macLostKlass : catchingUp ? "err" : "ok";
     // HPG fork: staff see a plain word; the numbers stay in the hover title
     // for IT. "Slow" = real loss, or frames skipped for this viewer in the
     // last tick (held 5 s so it doesn't flicker).
@@ -1487,7 +1502,7 @@ async function main() {
       + (stuck >= 1.5 ? ` · no change ${stuck.toFixed(0)}s` : "")
       + ` · ${serverStats.decoder || "?"}/${serverStats.encoder || "?"}`;
     setStatus(
-      macLost ? "The Mac closed the screen sharing connection."
+      macLost ? macLostMsg
         : catchingUp ? "Catching up…"
         : now < slowUntil ? "Connected, slow connection" : "Connected",
       klass, detail,

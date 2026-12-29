@@ -302,6 +302,12 @@ _SS_POPUP_TIMEOUT_S = 60.0
 _SS_EXISTING_SESSION_ACK_S = 1.0
 
 
+class SessionOccupied(RuntimeError):
+    """HPG fork: the Mac offered a SessionSelect choice (somebody other than
+    the login account is signed in at its screen) and the caller asked not to
+    share in that case (`refuse_occupied`). Nothing was answered or shared."""
+
+
 def _build_ss_cmd0_body(console_user: str, *, cmd: int = 0) -> bytes:
     """Build the 72-byte SessionSelect share-console body.
 
@@ -726,6 +732,7 @@ def connect_and_negotiate(
     share_without_asking: bool = False,
     on_session_choice=None,   # callable () -> "share_console" | "alt_session"
     recorder=None,
+    refuse_occupied: bool = False,
 ) -> NegotiationResult:
     """Drive the full handshake. The returned socket is in encrypted-RFB
     mode; subsequent control-channel sends must wrap with
@@ -767,6 +774,15 @@ def connect_and_negotiate(
     # share-console = view their session; --alt-session = log in separately).
     existing_session = False
     session_offered = _peek_ss_prompt(sock)
+    if session_offered and refuse_occupied:
+        # HPG fork: an automatic return after the Mac dropped the connection
+        # (--reconnect-after-logout). Somebody is signed in at the screen, so
+        # leave the prompt unanswered and share nothing.
+        try:
+            sock.close()
+        except Exception:
+            pass
+        raise SessionOccupied("somebody is signed in at the Mac's screen")
     if session_offered:
         # Neither mode was forced and the launcher gave us a way to ask the
         # user (a different user is logged in at the host's console): prompt
