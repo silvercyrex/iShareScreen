@@ -65,6 +65,9 @@
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     user-select: text; -webkit-user-select: text;
   }
+  /* A message (not the plain "Connected") gets the width it needs: the
+     buttons move to the next row rather than cutting it off. */
+  #status:not(.ok) { flex-basis: auto; max-width: 100%; }
   #status.ok { color: #cfd2d6; }
   #status.err { color: #ffb4b4; }
   #unmute, #res, #disp {
@@ -640,7 +643,19 @@ async function main() {
     }
   }
   srvLog("info", "WT ready");
-  setStatus("Connected", "ok");
+  // HPG fork: a message that stays in the bar instead of the once-a-second
+  // "Connected": until the next picture (`picture`), for a time (`ms`), until
+  // releaseStatus(), or for good (`final`: the session is over).
+  let held = null;
+  let decoded = 0;
+  function holdStatus(msg, klass, {detail, picture, ms, final} = {}) {
+    if (held && held.final) return;
+    held = {msg, klass, final, from: picture ? decoded : null,
+            until: ms ? performance.now() + ms : null};
+    setStatus(msg, klass, detail);
+  }
+  function releaseStatus() { if (held && !held.final) held = null; }
+  holdStatus("Connecting to the Mac…", "", {picture: true});
 
   // --- decoder setup ---------------------------------------------------
   let firstFrame = true;
@@ -648,7 +663,7 @@ async function main() {
   let decoderErrored = false;
   let lastDecoderError = "";
   let intrinsic = { w: 0, h: 0 };
-  let decoded = 0, dropped = 0, decodeErrCount = 0;
+  let dropped = 0, decodeErrCount = 0;
   let lastResetT = 0, resetTimer = null;  // decode-error rebuild backoff
   // Canvas pixel-stat sampling — sample a small grid of pixels
   // periodically so the iss server log can report if the canvas is
@@ -975,12 +990,10 @@ async function main() {
   let macClipText = null;   // copied on the Mac, not yet on this clipboard
   const clipBtn = document.getElementById("clip-btn");
   const reconnectBtn = document.getElementById("reconnect-btn");
-  let macLost = false;
   reconnectBtn.addEventListener("click", (e) => {
     e.preventDefault();
     reconnectBtn.style.display = "none";
-    macLost = false;
-    setStatus("Connecting to the Mac again…", "ok");
+    holdStatus("Connecting to the Mac again…", "", {picture: true});
     send({type: "reconnect"});
   });
   await inputWriter.write(enc.encode(JSON.stringify(boot.auth) + "\n"));
@@ -1009,25 +1022,28 @@ async function main() {
           setSourceUrl(m.source_url);
           clipOn = !!m.clipboard && !readOnly;
         } else if (m.type === "auth_failed") {
-          setStatus("This viewer link isn't valid any more. Open the session again.", "err",
-                    `not allowed: ${m.reason || "refused"}`);
+          holdStatus("This viewer link isn't valid any more. Open the session again.", "err",
+                     {detail: `not allowed: ${m.reason || "refused"}`, final: true});
         } else if (m.type === "ended") {
           pwBox.style.display = "none";
-          setStatus("The session has ended.", "err", `session ended: ${m.reason || ""}`);
+          reconnectBtn.style.display = "none";
+          holdStatus("The session has ended.", "err",
+                     {detail: `session ended: ${m.reason || ""}`, final: true});
         } else if (m.type === "need_password") {
           showPasswordBox(m);
         } else if (m.type === "mac_lost") {
           // HPG fork: the Mac closed the connection (a settings change, or
           // the person at the Mac ended the sharing). The controller decides.
-          macLost = true;
-          setStatus("The Mac closed the screen sharing connection.", "err");
+          holdStatus("The Mac closed the screen sharing connection.", "err");
           reconnectBtn.style.display = readOnly ? "none" : "";
         } else if (m.type === "mac_back") {
           // A new Mac session is up (someone reconnected, or it was started
           // another way): every viewer drops the notice and the button.
-          macLost = false;
+          // The old picture stays until the new one is there (2-4 s), so the
+          // bar doesn't say "Connected" before that.
           reconnectBtn.style.display = "none";
-          setStatus("Connected to the Mac again", "ok");
+          holdStatus("The Mac is back. Waiting for the picture…", "",
+                     {picture: true, ms: 20000});
         } else if (m.type === "clipboard" && clipOn && typeof m.text === "string") {
           macClipText = m.text;
           copyMacClip();
@@ -1076,7 +1092,7 @@ async function main() {
     const inp = document.getElementById("pwinput");
     inp.value = "";
     inp.focus();
-    setStatus("Waiting for the Mac password");
+    holdStatus("Waiting for the Mac password", "", {picture: true});
   }
   document.getElementById("pwform").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1086,7 +1102,7 @@ async function main() {
     if (!v) return;
     pwBox.style.display = "none";
     send({type: "mac_password", password: v});
-    setStatus("Signing in to the Mac…");
+    holdStatus("Signing in to the Mac…", "", {picture: true});
   });
 
   function setKeybarEnabled(on) {
@@ -1386,8 +1402,8 @@ async function main() {
     if (text.length > CLIP_MAX) {
       // Not sent: and no V either, or the Mac would paste its old text.
       pendingPasteKs = 0;
-      setStatus("The copied text is too long to send to the Mac.", "err",
-                `clipboard too long to send (${text.length} characters, at most ${CLIP_MAX})`);
+      holdStatus("The copied text is too long to send to the Mac.", "err", {ms: 6000,
+                 detail: `clipboard too long to send (${text.length} characters, at most ${CLIP_MAX})`});
       return;
     }
     if (text) send({type: "clipboard", text});
@@ -1439,6 +1455,12 @@ async function main() {
 
   // --- video stream reader --------------------------------------------
   const reader = wt.incomingUnidirectionalStreams.getReader();
+  // HPG fork: a link that breaks (network gone, bridge killed) makes read()
+  // throw instead of finishing; both mean the connection is over.
+  const nextStream = () => reader.read().catch((e) => {
+    srvLog("info", `link closed: ${e && e.message || e}`);
+    return { value: undefined, done: true };
+  });
   let frames = 0, bytesReceived = 0;
   let lastDecoded = 0, lastFrames = 0, lastBytes = 0, lastT = performance.now();
   let lastSkipped = 0, slowUntil = 0;
@@ -1470,7 +1492,8 @@ async function main() {
     // not changing (a login window), which is not a fault. Only a viewer that
     // is waiting for a resync keyframe is shown as a problem.
     const catchingUp = !!serverStats.resyncing;
-    const klass = catchingUp || macLost ? "err" : "ok";
+    if (held && ((held.from !== null && decoded > held.from)
+                 || (held.until !== null && now > held.until))) releaseStatus();
     // HPG fork: staff see a plain word; the numbers stay in the hover title
     // for IT. "Slow" = real loss, or frames skipped for this viewer in the
     // last tick (held 5 s so it doesn't flicker).
@@ -1486,12 +1509,13 @@ async function main() {
       + (serverStats.rcvbuf_errors ? ` · buffer drops ${serverStats.rcvbuf_errors}` : "")
       + (stuck >= 1.5 ? ` · no change ${stuck.toFixed(0)}s` : "")
       + ` · ${serverStats.decoder || "?"}/${serverStats.encoder || "?"}`;
-    setStatus(
-      macLost ? "The Mac closed the screen sharing connection."
-        : catchingUp ? "Catching up…"
-        : now < slowUntil ? "Connected, slow connection" : "Connected",
-      klass, detail,
-    );
+    if (held) {
+      if (!held.final) setStatus(held.msg, held.klass, detail);
+    } else {
+      setStatus(catchingUp ? "Catching up…"
+                : now < slowUntil ? "Connected, slow connection" : "Connected",
+                catchingUp ? "err" : "ok", detail);
+    }
     // Sample the canvas to verify real content is being displayed.
     // 8x8 grid of 1-pixel reads → mean / std / gray-fraction. Tiny
     // (~0.1ms). Lets the iss server log "is the user seeing video"
@@ -1802,7 +1826,7 @@ async function main() {
     // buffer and pick up the next one. Only a WT session close ends the loop.
     srvLog("info", "video transport: single-stream");
     while (true) {
-      const { value: stream, done: outerDone } = await reader.read();
+      const { value: stream, done: outerDone } = await nextStream();
       if (outerDone) break;              // session closed
       if (!stream) continue;
       const r = stream.getReader();
@@ -1844,7 +1868,8 @@ async function main() {
         srvLog("info", "single-stream reset — resyncing on next stream");
       }
     }
-    setStatus("The connection was lost. Close this session and connect again.", "err", "WT closed");
+    holdStatus("The connection was lost. Close this session and connect again.", "err",
+             {detail: "WT closed", final: true});
     return;
   }
 
@@ -1853,7 +1878,7 @@ async function main() {
   // newest frames rather than buffering unboundedly (bounds latency). Streams
   // can surface out of order → drainReorder() restores seq order.
   while (true) {
-    const { value: stream, done } = await reader.read();
+    const { value: stream, done } = await nextStream();
     if (done) break;
     // Read each stream in its OWN task — do NOT await it here. If we awaited,
     // a single stalled stream (opened but slow/never-FIN'd, which Safari does
@@ -1882,7 +1907,8 @@ async function main() {
     // stream is now unawaited, so swallow it here (drainReorder covers the gap)
     // rather than leak an unhandled rejection.
   }
-  setStatus("The connection was lost. Close this session and connect again.", "err", "WT closed");
+  holdStatus("The connection was lost. Close this session and connect again.", "err",
+             {detail: "WT closed", final: true});
 }
 
 function readBE64(buf, off) {
