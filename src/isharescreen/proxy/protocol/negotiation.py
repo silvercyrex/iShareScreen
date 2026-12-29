@@ -300,6 +300,9 @@ _SS_POPUP_TIMEOUT_S = 60.0
 # (1-4 ms). Below this delay we treat the session as existing — see
 # connect_and_negotiate for why that matters.
 _SS_EXISTING_SESSION_ACK_S = 1.0
+# HPG fork: how long an automatic try waits for the prompt before it takes the
+# Mac's screen for free (_ss_prompt_certain).
+_SS_CERTAIN_WAIT_S = 5.0
 
 
 class SessionOccupied(RuntimeError):
@@ -416,6 +419,37 @@ def _peek_ss_prompt(sock: socket.socket, wait: float = 2.0) -> bool:
         return False
     finally:
         sock.settimeout(15)
+    return peek == _SS_MAGIC
+
+
+def _ss_prompt_certain(sock: socket.socket, wait: float = _SS_CERTAIN_WAIT_S) -> bool:
+    """HPG fork: like _peek_ss_prompt, for a caller that must not take
+    trouble for "nobody is signed in" (`refuse_occupied`): it waits longer,
+    since the Mac may be slow right after a sign-out, and raises if the
+    connection fails, closes or stops in the middle of an answer. False only
+    when the connection stayed open and silent, or something else came."""
+    t0 = time.monotonic()
+    peek = b""
+    try:
+        while len(peek) < 4:
+            left = wait - (time.monotonic() - t0)
+            if left <= 0:
+                break
+            sock.settimeout(left)
+            try:
+                peek = sock.recv(4, socket.MSG_PEEK)
+            except (TimeoutError, socket.timeout):
+                break
+            if not peek:
+                raise ConnectionError("the Mac closed the connection after the login")
+            if len(peek) < 4:
+                time.sleep(0.05)
+    finally:
+        sock.settimeout(15)
+    if 0 < len(peek) < 4:
+        raise ConnectionError("the Mac's answer after the login stopped halfway")
+    log.info("session-select check: %s after %.2f s",
+             "prompt" if peek == _SS_MAGIC else "no prompt", time.monotonic() - t0)
     return peek == _SS_MAGIC
 
 
@@ -773,7 +807,14 @@ def connect_and_negotiate(
     # for the normal handshake below; if present, route by flag (default
     # share-console = view their session; --alt-session = log in separately).
     existing_session = False
-    session_offered = _peek_ss_prompt(sock)
+    if refuse_occupied:
+        try:
+            session_offered = _ss_prompt_certain(sock)
+        except OSError:
+            sock.close()
+            raise
+    else:
+        session_offered = _peek_ss_prompt(sock)
     if session_offered and refuse_occupied:
         # HPG fork: an automatic return after the Mac dropped the connection
         # (--reconnect-after-logout). Somebody is signed in at the screen, so

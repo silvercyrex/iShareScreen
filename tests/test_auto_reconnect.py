@@ -5,6 +5,7 @@ refused login, and not twice within a minute (that may be somebody ending
 the sharing by hand)."""
 from __future__ import annotations
 
+import socket
 import threading
 
 import pytest
@@ -224,6 +225,7 @@ def test_negotiation_leaves_the_prompt_unanswered(monkeypatch):
     monkeypatch.setattr(negotiation, "_phase_auth", lambda *a, **k: (sock, b"k" * 16))
     monkeypatch.setattr(negotiation, "_phase_client_init", lambda s: (1920, 1080))
     monkeypatch.setattr(negotiation, "_peek_ss_prompt", lambda s, wait=2.0: True)
+    monkeypatch.setattr(negotiation, "_ss_prompt_certain", lambda s: True)
 
     def select(*a, **k):
         answered.append(k.get("mode"))
@@ -236,6 +238,35 @@ def test_negotiation_leaves_the_prompt_unanswered(monkeypatch):
     with pytest.raises(RuntimeError, match="stop here"):   # as today without it
         negotiation.connect_and_negotiate("m", 5900, "u", "p", **kw)
     assert answered == ["share_console_no_ask"]
+
+
+# only an open, silent connection counts as "nobody is signed in"
+MAGIC = negotiation._SS_MAGIC
+
+
+@pytest.mark.parametrize("sent,close,expect", [
+    (b"", False, False), (MAGIC + b"rest", False, True), (b"\x00\x00\x00\x01", False, False),
+    (b"", True, ConnectionError), (MAGIC[:2], False, ConnectionError)])
+def test_what_counts_as_an_empty_screen(sent, close, expect):
+    ours, mac = socket.socketpair()
+    if sent:
+        mac.sendall(sent)
+    if close:
+        mac.close()
+    if expect is ConnectionError:
+        with pytest.raises(ConnectionError):
+            negotiation._ss_prompt_certain(ours, wait=0.3)
+    else:
+        assert negotiation._ss_prompt_certain(ours, wait=0.3) is expect
+        if sent:
+            assert ours.recv(64) == sent           # nothing was consumed
+
+
+def test_a_late_prompt_is_still_seen():
+    ours, mac = socket.socketpair()
+    t = threading.Timer(0.4, lambda: (mac.sendall(MAGIC[:2]), mac.sendall(MAGIC[2:])))
+    t.start()
+    assert negotiation._ss_prompt_certain(ours, wait=3.0) is True
 
 
 # rule 4: a refused login ends it at once; a failed connection is a try

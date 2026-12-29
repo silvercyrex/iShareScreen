@@ -337,7 +337,8 @@ helping a person in their own session, and IT working in a separate session.
   bridge connects again by itself, 3, 8 and 15 s after the loss, with the
   same login and only while a controlling viewer is there. If the Mac then
   offers a session choice, somebody is signed in at its screen: the try
-  leaves that unanswered and shares nothing. After the last try the page
+  leaves that unanswered and shares nothing. Only a connection that stays
+  open and silent for 5 s counts as nobody signed in. After the last try the page
   offers Reconnect as before. A refused login ends it at once, and a drop
   within 60 s of an automatic return is not retried (it may be somebody
   ending the sharing, which looks the same).
