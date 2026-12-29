@@ -353,9 +353,18 @@ helping a person in their own session, and IT working in a separate session.
   Signs: MiscStatus (0x14) cmd 17, which is not documented, or video and
   host reports silent for 3 s while the control connection talks. While
   armed the bridge never asks a silent Mac for its picture again, so without
-  either sign the last picture stays. Armed on every connection without the
-  session question, so also in the login account's own session. A reload, a
-  second viewer or a new resolution does not bring the picture back.
+  either sign the last picture stays. A user switch brings the same message
+  and also 0x3f2 (media streams set up again), which counts as a sign too.
+  Watched in every shared session, so a viewer that joined somebody does not
+  follow to the next user. Locking, unlocking and the screen saver bring none
+  of these on 27.3.1; a sleeping display may (0x3f2). A second viewer or a new
+  resolution does not bring the picture back, and such a restart shows only
+  the person shown before (by the name in the Mac's session question).
+  Somebody may also sign in while the bridge is connecting, after the Mac's
+  question and before its messages arrive (seen in the lab: their desktop was
+  shown). So before the first picture a second, short connection asks once
+  more; a different or uncertain answer stops it, and repeated handshakes and
+  retries keep to the first answer.
 - While nothing is forwarded for over 10 s, the log says where video stops
   ("video stall …": UDP packets in, decrypt ok/failed, drops by reason).
 

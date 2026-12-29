@@ -31,12 +31,13 @@ def mac(monkeypatch):
     s = Session(SessionConfig(host="m", username="u", password="p", stop_on_sign_in=True))
     sent = []
     s._negotiation = SimpleNamespace(
-        prompt_seen=False, keys=None, sock=None,
+        prompt_seen=False, prompt_user="", keys=None, sock=None,
         cipher=SimpleNamespace(encrypt_and_send=lambda sock, m: sent.append(m)))
     monkeypatch.setattr("isharescreen.proxy.protocol.negotiation.build_0x1c",
                         lambda *a, **k: b"offer")
     s._video_offer = s._audio_offer = b"x"
     s._sign_in_armed = True
+    s._setup_done_t = now[0] - 60
     s._last_video_pkt_t = s._last_host_rtcp_t = s._last_tcp_rx_t = now[0]
     why = []
     s.set_sign_in_callback(why.append)
@@ -95,6 +96,26 @@ def test_a_silent_mac_is_never_asked_for_its_picture(mac):
     assert mac.sent == [b"offer"] and mac.s.sign_in_held
 
 
+def test_a_user_switch_shows_nothing_of_the_new_screen(mac):
+    mac.s._setup_done_t = 0.0
+    mac.s._on_media_stream_reinit()                # setup may bring several
+    mac.s._setup_done_t = mac.now[0]
+    mac.s._on_media_stream_reinit()
+    assert not mac.s.sign_in_held and mac.sent == []
+    mac.now[0] += 60
+    mac.s._on_media_stream_reinit()
+    assert mac.sent == [] and mac.why == ["the Mac restarted its video"]
+
+
+def test_setup_of_a_joined_session_still_gets_its_offer(mac):
+    mac.s._negotiation.prompt_seen = True
+    mac.s._setup_done_t = 0.0
+    mac.s._on_media_stream_reinit()
+    mac.s._setup_done_t = mac.now[0]
+    mac.s._on_media_stream_reinit()
+    assert mac.sent[-1] == b"offer" and not mac.s.sign_in_held
+
+
 def test_not_armed_changes_nothing(mac):
     mac.s._sign_in_armed = False
     mac.s._sign_in_suspected("x")
@@ -108,17 +129,18 @@ def test_not_armed_changes_nothing(mac):
 class _Mac:
     """Stand-in session; `occupied`/`held` choose what the Mac does."""
     made: list = []
-    occupied = held = prompt = False
+    occupied = held = False
+    user = ""
 
     def __init__(self, cfg):
         self.cfg, self.closed, self.cb = cfg, False, None
         _Mac.made.append(self)
 
     def connect(self):
-        if self.cfg.refuse_occupied and _Mac.occupied:
+        if self.cfg.refuse_occupied and _Mac.occupied and self.cfg.expect_user != _Mac.user:
             raise SessionOccupied("somebody is signed in at the Mac's screen")
-        self.prompt_seen = _Mac.prompt or _Mac.occupied
-        self.sign_in_armed = self.cfg.stop_on_sign_in and not self.prompt_seen
+        self.prompt_seen = _Mac.occupied
+        self.shown_user = _Mac.user if _Mac.occupied else ""
         self.sign_in_held = _Mac.held
 
     def set_sign_in_callback(self, cb):
@@ -135,7 +157,7 @@ class _Mac:
 
 @pytest.fixture
 def b(bridge, monkeypatch):                        # noqa: F811
-    _Mac.made, _Mac.occupied, _Mac.held, _Mac.prompt = [], False, False, False
+    _Mac.made, _Mac.occupied, _Mac.held, _Mac.user = [], False, False, "Ann"
     monkeypatch.setattr(server, "Session", _Mac)
     monkeypatch.setattr(server, "OpusEncoder", lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(bridge, "_gate_pump_loop", lambda: None)
@@ -149,7 +171,8 @@ def b(bridge, monkeypatch):                        # noqa: F811
     monkeypatch.setattr(bridge, "_teardown_session", teardown)
     bridge._auto_reconnect = False
     bridge._stop_on_sign_in = True
-    bridge._sign_in_stop = bridge._at_free_screen = bridge._prompt_seen = False
+    bridge._sign_in_stop = bridge._prompt_seen = False
+    bridge._shown_user = None
     bridge._clipboard = False
     bridge._events = SimpleNamespace(emit=lambda *a, **k: None)
     bridge._start_session_thread()
@@ -206,12 +229,36 @@ def test_a_sign_in_while_connecting(b):
     assert b._session is None and _Mac.made[1].closed and _last(b) == NOTICE
 
 
-def test_joining_somebody_is_not_a_sign_in(b):
+def _join(b):
+    """The viewer chose to see Ann."""
     b._teardown_session()
-    b._at_free_screen = False
-    _Mac.prompt = True
+    b._shown_user = None
+    _Mac.occupied = True
     b._start_session_thread()
-    assert not b._session.sign_in_armed and not b._at_free_screen and b._prompt_seen
+    assert b._session is not None and b._prompt_seen and b._shown_user == "Ann"
+
+
+def test_a_restart_may_show_the_same_person_again(b):
+    _join(b)
+    b._teardown_session()
+    b._start_session_thread()
+    assert b._session is not None and not b._sign_in_stop
+
+
+def test_a_restart_does_not_show_the_next_person(b):
+    _join(b)
+    b._teardown_session()
+    _Mac.user = "Bob"
+    b._start_session_thread()
+    assert b._session is None and _last(b) == NOTICE
+
+
+def test_a_viewer_that_joined_is_stopped_at_a_user_switch(b):
+    _join(b)
+    s = b._session
+    s.sign_in_held = True
+    s.cb("the Mac said so")
+    assert s.closed and b._session is None and _last(b) == NOTICE
 
 
 def test_ends_after_ten_minutes_like_any_lost_mac(b):
@@ -233,3 +280,75 @@ def test_no_automatic_return_unless_this_mac_asked_its_question(bridge):  # noqa
     bridge._prompt_seen = False
     bridge._on_mac_connection_lost()
     assert _last(bridge) == {"type": "mac_lost"} and not bridge._loop.live()
+
+
+# ── the seconds while connecting ─────────────────────────────────────
+
+@pytest.mark.parametrize("first,second,held", [
+    ("", "", False), ("Ann", "Ann", False),
+    ("", "Ann", True), ("Ann", "", True), ("Ann", "Bob", True),
+    ("", ConnectionError("closed"), True)])
+def test_a_second_look_before_the_first_picture(mac, monkeypatch, first, second, held):
+    def look(*a):
+        if isinstance(second, Exception):
+            raise second
+        return second
+    monkeypatch.setattr(session_mod, "look_who_is_signed_in", look)
+    mac.s._dest_host = "m"
+
+    def connected():
+        mac.s._first_user = first
+        mac.s._start_second_look()
+    monkeypatch.setattr(mac.s, "_connect_internal", connected)
+    mac.s._connected = False
+    mac.s.connect()
+    assert mac.s.sign_in_held is held
+
+
+def test_a_repeated_handshake_sticks_to_the_first_answer(mac, monkeypatch):
+    """The lab case: nobody at first, then somebody signs in, and the media
+    setup fails and is tried again."""
+    asked = []
+
+    class Stop(Exception):
+        pass
+
+    def negotiate(*a, refuse_occupied, expect_user, on_user, **k):
+        asked.append((refuse_occupied, expect_user))
+        on_user("")                                # the Mac's answer, then it breaks off
+        raise Stop
+    monkeypatch.setattr(session_mod, "connect_and_negotiate", negotiate)
+    mac.s._dest_host = "m"
+    name = next(n for n in dir(Session) if n.startswith("_") and callable(getattr(Session, n))
+                and "connect_and_negotiate" in getattr(getattr(Session, n), "__code__", _E).co_names)
+    args = [mac.s._config] if getattr(Session, name).__code__.co_argcount > 1 else []
+    for _ in range(2):
+        with pytest.raises(Stop):
+            getattr(mac.s, name)(*args)
+    assert asked == [(False, ""), (True, "")]
+    assert mac.s.shown_user == ""                  # for the bridge's own next try
+
+
+class _E:
+    co_names = ()
+
+
+def test_a_new_try_after_a_failed_one_does_not_join_somebody(b, monkeypatch):
+    monkeypatch.setattr(server.threading, "Timer",
+                        lambda *a: SimpleNamespace(start=lambda: None))
+    b._teardown_session()
+    b._shown_user = None
+    ok = _Mac.connect
+
+    def fails(self):
+        self.shown_user = ""
+        raise OSError("no video")
+    _Mac.connect = fails
+    try:
+        b._session_attempts = -9
+        b._start_session_thread()
+    finally:
+        _Mac.connect = ok
+    _Mac.occupied = True
+    b._start_session_thread()
+    assert b._session is None and _last(b) == NOTICE

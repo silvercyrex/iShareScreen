@@ -175,8 +175,8 @@ def _make_parser() -> argparse.ArgumentParser:
     )
     g.add_argument(
         "--stop-on-sign-in", action="store_true",
-        help="browser: when somebody signs in at the Mac while the viewer is "
-        "at its sign-in window, stop the picture and offer Reconnect (always "
+        help="browser: when somebody signs in at the Mac or it is switched to "
+        "another user, stop the picture and offer Reconnect (always "
         "on with --reconnect-after-logout; not with --alt-session; default off)",
     )
     g.add_argument(

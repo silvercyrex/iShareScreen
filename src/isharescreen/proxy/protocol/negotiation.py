@@ -125,6 +125,7 @@ class NegotiationResult:
     # HPG fork: the Mac asked its session question (somebody other than the
     # login account is signed in at its screen), and we answered it.
     prompt_seen: bool = False
+    prompt_user: str = ""           # the name in that question
     # HPG fork: the Mac announced a sign-in while we were still connecting.
     early_sign_in: bool = False
 
@@ -484,6 +485,24 @@ def _peek_ss_console_user(sock: socket.socket, wait: float = 2.0) -> str:
     return peek[0xc:].split(b"\x00", 1)[0].decode("utf-8", "replace")
 
 
+def look_who_is_signed_in(host: str, port: int, username: str, password: str,
+                          auth_mode: str, wait: float = 2.0) -> str:
+    """HPG fork: a short connection of its own that only reads whom the Mac
+    names in its session question ("" = it asks none) and answers nothing.
+    Raises if that cannot be said for certain."""
+    sock, _key = _phase_auth(host, port, username, password, auth_mode)
+    try:
+        _phase_client_init(sock)
+        if not _ss_prompt_certain(sock, wait):
+            return ""
+        name = _peek_ss_console_user(sock)
+        if not name:
+            raise ConnectionError("the Mac's session question names nobody")
+        return name
+    finally:
+        sock.close()
+
+
 def _phase_session_select(
     sock: socket.socket,
     *,
@@ -786,6 +805,8 @@ def connect_and_negotiate(
     on_session_choice=None,   # callable () -> "share_console" | "alt_session"
     recorder=None,
     refuse_occupied: bool = False,
+    expect_user: str = "",
+    on_user=None,             # callable (name | ""), as soon as the Mac has said
 ) -> NegotiationResult:
     """Drive the full handshake. The returned socket is in encrypted-RFB
     mode; subsequent control-channel sends must wrap with
@@ -834,7 +855,11 @@ def connect_and_negotiate(
             raise
     else:
         session_offered = _peek_ss_prompt(sock)
-    if session_offered and refuse_occupied:
+    prompt_user = _peek_ss_console_user(sock) if session_offered else ""
+    if on_user is not None:
+        on_user(prompt_user)
+    # HPG fork: `expect_user`: the one person who may be shown all the same.
+    if session_offered and refuse_occupied and not (expect_user and prompt_user == expect_user):
         # HPG fork: an automatic return after the Mac dropped the connection
         # (--reconnect-after-logout). Somebody is signed in at the screen, so
         # leave the prompt unanswered and share nothing.
@@ -981,6 +1006,7 @@ def connect_and_negotiate(
         video_decryptor=SRTPDecryptor.from_blob(keys.video_key_s),
         leftover_msgs=leftover_msgs,
         prompt_seen=session_offered,
+        prompt_user=prompt_user,
         early_sign_in=any(is_sign_in_msg(m) for m in dropped),
     )
 

@@ -219,6 +219,12 @@ def test_negotiation_leaves_the_prompt_unanswered(monkeypatch):
     class Sock:
         closed = False
 
+        def settimeout(self, t):
+            pass
+
+        def recv(self, n, flags=0):
+            return b""
+
         def close(self):
             self.closed = True
 

@@ -60,6 +60,7 @@ from .protocol.negotiation import (
     AdvertiseDims,
     NegotiationResult,
     connect_and_negotiate,
+    look_who_is_signed_in,
 )
 from .protocol.offers import extract_offer_ssrc, create_offers
 from .protocol.rfb import warmup_tcp, parse_apple_display_layout, DisplayRect
@@ -113,6 +114,8 @@ _MEDIA_SILENCE_REOFFER_S = 20.0    # HPG fork: re-offer instead of ending
 _SIGN_IN_SILENCE_S = 3.0
 # A re-offer with the media silent this long could start a new user's picture.
 _SIGN_IN_REOFFER_GUARD_S = 1.5
+# 0x3f2 this soon after connecting still belongs to the connection's setup.
+_SETUP_SETTLE_S = 2.0
 _RESIZE_RESTART_S = 1.5           # HPG fork: see Session._check_resize_restart
 
 
@@ -371,9 +374,11 @@ class SessionConfig:
     # SessionOccupied. Set by the browser bridge for its automatic return
     # after a sign-out (--reconnect-after-logout).
     refuse_occupied: bool = False
-    # HPG fork: stop at once when somebody signs in at the Mac's screen while
-    # this session shows its sign-in window (see _check_sign_in_silence). Only
-    # for sessions the Mac let in without its session question.
+    # ... except this person, by the name the Mac gives (a restart of a
+    # session that showed them).
+    expect_user: str = ""
+    # HPG fork: stop at once when somebody signs in at the Mac's screen, or
+    # it is switched to another user (see _check_sign_in_silence).
     stop_on_sign_in: bool = False
 
     # HPG fork: the frontend forwards Apple's H.264 to a browser and does not
@@ -661,6 +666,9 @@ class Session:
         self._sign_in_held = False
         self._sign_in_callback: Optional[Callable[[str], None]] = None
         self._silence_ctrl_t: Optional[float] = None
+        self._setup_done_t = 0.0
+        self._second_look: Optional[dict] = None
+        self._first_user: Optional[str] = None   # at this connect()'s first handshake
         # Snapshot baselines for delta computation in _log_profile_snapshot.
         self._last_rx_pkts: tuple[int, int, int] = (0, 0, 0)
         self._last_rx_bytes: tuple[int, int] = (0, 0)
@@ -871,7 +879,9 @@ class Session:
         if self._connected:
             return
         try:
+            self._first_user = None
             self._connect_internal()
+            self._finish_second_look()
             self._connected = True
         except Exception:
             self._teardown()
@@ -1937,6 +1947,7 @@ class Session:
             "on" if cfg.audio else "off",
         )
 
+        again = self._first_user is not None
         self._negotiation = connect_and_negotiate(
             self._dest_host, cfg.port, cfg.username, cfg.password,
             auth_mode=cfg.auth_mode,
@@ -1950,12 +1961,17 @@ class Session:
             share_without_asking=cfg.share_without_asking,
             on_session_choice=cfg.on_session_choice,
             recorder=self._recorder,
-            refuse_occupied=cfg.refuse_occupied,
+            # HPG fork: a repeated handshake must not join somebody who signed
+            # in since the first one.
+            refuse_occupied=cfg.refuse_occupied or (cfg.stop_on_sign_in and again),
+            expect_user=self._first_user if again else cfg.expect_user,
+            on_user=self._note_first_user,
         )
-        self._sign_in_armed = (cfg.stop_on_sign_in and not cfg.alt_session
-                               and not self._negotiation.prompt_seen)
+        self._sign_in_armed = cfg.stop_on_sign_in and not cfg.alt_session
         if self._negotiation.early_sign_in:
             self._sign_in_suspected("the Mac said so while connecting")
+        if self._sign_in_armed:
+            self._start_second_look()
 
         # Persist the post-auth transport key next to the pcap (sibling
         # `.key` file) so the recorded session decodes without a wrapper.
@@ -3770,6 +3786,7 @@ class Session:
                       msg[0] if msg else 0, len(msg))
             self._handle_tcp_msg(msg)
         self._negotiation.leftover_msgs.clear()
+        self._setup_done_t = time.monotonic()
 
         while not self._stop_evt.is_set():
             try:
@@ -4161,6 +4178,16 @@ class Session:
         self._media_init_seen = getattr(self, "_media_init_seen", 0) + 1
         if self._media_init_seen < 2:
             return
+        if self._sign_in_armed:
+            # A switch to another user looks like this (1.4 s before MiscStatus
+            # 17 on 27.3.1): the new picture may be that user's desktop.
+            # During setup the Mac may announce it more than once; then only a
+            # session that joined somebody needs the new offer.
+            if not self._in_setup():
+                self._sign_in_suspected("the Mac restarted its video")
+                return
+            if not self.prompt_seen:
+                return
         now = time.monotonic()
         if now - getattr(self, "_last_reoffer_t", 0.0) < 2.0:
             return
@@ -4184,14 +4211,14 @@ class Session:
         neg = self._negotiation
         if neg is None:
             return
-        if self._sign_in_armed:
+        if self._sign_in_armed and not self._in_setup():
             # HPG fork: the Mac starts its picture again only when asked. With
             # the media silent that may be another user's desktop.
             last = max(self._last_video_pkt_t, self._last_host_rtcp_t)
             if last and time.monotonic() - last >= _SIGN_IN_REOFFER_GUARD_S:
                 self._sign_in_suspected("the video had stopped")
-            if self._sign_in_held:
-                return
+        if self._sign_in_held:
+            return
         from .protocol.negotiation import build_0x1c
 
         # Re-offer the media session. We reuse the same SRTP keys —
@@ -5075,8 +5102,11 @@ class Session:
         return self._negotiation is not None and self._negotiation.prompt_seen
 
     @property
-    def sign_in_armed(self) -> bool:
-        return self._sign_in_armed
+    def shown_user(self) -> Optional[str]:
+        """Who was signed in when this session connected, by the name the Mac
+        gives; "" for the sign-in window or the login account itself; None if
+        it never got that far."""
+        return self._first_user
 
     @property
     def sign_in_held(self) -> bool:
@@ -5085,6 +5115,49 @@ class Session:
 
     def set_sign_in_callback(self, cb: Optional[Callable[[str], None]]) -> None:
         self._sign_in_callback = cb
+
+    def _note_first_user(self, name: str) -> None:
+        # At once: the rest of the handshake may fail and be tried again.
+        if self._first_user is None:
+            self._first_user = name
+
+    def _start_second_look(self) -> None:
+        """Somebody may sign in after the Mac's session question and before
+        this connection hears its messages (about 2 s; it happened in the
+        lab: the desktop was shown). From here on the messages arrive, so ask
+        once more who is signed in, next to the media setup."""
+        cfg, first = self._config, self._first_user
+        look: dict = {}
+
+        def run() -> None:
+            for _ in range(2):
+                try:
+                    look["user"] = look_who_is_signed_in(
+                        self._dest_host, cfg.port, cfg.username, cfg.password, cfg.auth_mode)
+                    return
+                except Exception as e:
+                    look["error"] = e
+        look["first"] = first
+        look["thread"] = threading.Thread(target=run, name="iss-second-look", daemon=True)
+        self._second_look = look
+        look["thread"].start()
+
+    def _finish_second_look(self) -> None:
+        look, self._second_look = self._second_look, None
+        if look is None:
+            return
+        look["thread"].join(timeout=20.0)
+        if "user" not in look:
+            log.warning("second look at who is signed in failed: %s", look.get("error", "timeout"))
+            self._sign_in_suspected("no certain answer who is signed in")
+        elif look["user"] != look["first"]:
+            self._sign_in_suspected("while connecting")
+        else:
+            log.info("second look: the same as at the start")
+
+    def _in_setup(self) -> bool:
+        return (not self._setup_done_t
+                or time.monotonic() - self._setup_done_t < _SETUP_SETTLE_S)
 
     def _sign_in_suspected(self, why: str) -> None:
         if not self._sign_in_armed or self._sign_in_held:

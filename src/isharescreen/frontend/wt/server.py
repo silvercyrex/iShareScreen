@@ -876,7 +876,9 @@ class WebTransportBridge:
         self._stop_on_sign_in = (bool(stop_on_sign_in or reconnect_after_logout)
                                  and not config.alt_session)
         self._sign_in_stop = False      # stopped; only the Reconnect click goes on
-        self._at_free_screen = False    # the last session got no question from the Mac
+        # Who the last session showed ("" = nobody named); None = not chosen
+        # yet, so the next session shows whoever is there.
+        self._shown_user: Optional[str] = None
         self._prompt_seen = False       # ... or it did, so this Mac asks it
         self._auto: Optional[dict] = None   # the running automatic return
         self._auto_back_t = -1e9            # when one last brought the Mac back
@@ -1516,19 +1518,27 @@ class WebTransportBridge:
                 return
             log.info("starting iss session (%s)", self._config.host)
             stop_on_sign_in = getattr(self, "_stop_on_sign_in", False)
-            # HPG fork: a restart (new resolution, reload) of a session that
-            # showed the sign-in window: somebody may have signed in since.
-            restart = stop_on_sign_in and getattr(self, "_at_free_screen", False)
+            # HPG fork: a restart (new resolution, another viewer) shows only
+            # the person shown before; the Mac may have a new one by now.
+            shown = getattr(self, "_shown_user", None)
+            restart = stop_on_sign_in and shown is not None
             cfg = self._config
-            if auto or restart or stop_on_sign_in:
-                cfg = dataclasses.replace(cfg, refuse_occupied=auto or restart,
-                                          stop_on_sign_in=stop_on_sign_in)
+            if auto or stop_on_sign_in:
+                cfg = dataclasses.replace(
+                    cfg, refuse_occupied=auto or restart, stop_on_sign_in=stop_on_sign_in,
+                    expect_user=shown if restart and not auto else "")
             session = Session(cfg)
-            session.connect()
+            try:
+                session.connect()
+            except Exception:
+                # The next try must not join somebody who signs in meanwhile.
+                if stop_on_sign_in and self._shown_user is None:
+                    self._shown_user = getattr(session, "shown_user", None)
+                raise
             if stop_on_sign_in:
                 session.set_sign_in_callback(self._sign_in_seen)
                 self._prompt_seen = session.prompt_seen
-                self._at_free_screen = session.sign_in_armed
+                self._shown_user = session.shown_user
                 if session.sign_in_held:
                     session.close()
                     self._session_starting = False
@@ -2388,7 +2398,7 @@ class WebTransportBridge:
         # The other viewers' pages are told by _mac_back once it is up.
         self._mac_lost_reconnecting = True
         self._sign_in_stop = False
-        self._at_free_screen = False      # asked for by hand: share what is there
+        self._shown_user = None           # asked for by hand: share what is there
         a = getattr(self, "_auto", None)
         if a is not None and a["handle"] is None:
             # An automatic try is running: it either brings the Mac back, or
@@ -2398,7 +2408,7 @@ class WebTransportBridge:
         self._auto_cancel()
         self._restart_session("wt-session-macreconnect")
 
-    # -- HPG fork: somebody signs in while the viewer is at the sign-in window
+    # -- HPG fork: somebody signs in, or the Mac is switched to another user
 
     def _held(self) -> bool:
         return getattr(self._session, "sign_in_held", False) is True
