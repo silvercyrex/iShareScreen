@@ -122,6 +122,11 @@ class NegotiationResult:
     # already advanced by their decrypt, so re-reading the socket would
     # produce garbage for those bytes.
     leftover_msgs: list[bytes] = field(default_factory=list)
+    # HPG fork: the Mac asked its session question (somebody other than the
+    # login account is signed in at its screen), and we answered it.
+    prompt_seen: bool = False
+    # HPG fork: the Mac announced a sign-in while we were still connecting.
+    early_sign_in: bool = False
 
 
 # ── 0x1c message ──────────────────────────────────────────────────────
@@ -303,6 +308,16 @@ _SS_EXISTING_SESSION_ACK_S = 1.0
 # HPG fork: how long an automatic try waits for the prompt before it takes the
 # Mac's screen for free (_ss_prompt_certain).
 _SS_CERTAIN_WAIT_S = 5.0
+
+
+# HPG fork: MiscStatus (0x14) cmd 17. Not documented; on macOS 27.3.1 it came
+# once per sign-in at the Mac's screen, 5-7 s after Enter, and at no other time.
+MISC_STATUS_SIGN_IN = 17
+
+
+def is_sign_in_msg(msg: bytes) -> bool:
+    return (len(msg) >= 8 and msg[0] == 0x14
+            and struct.unpack(">H", msg[6:8])[0] == MISC_STATUS_SIGN_IN)
 
 
 class SessionOccupied(RuntimeError):
@@ -604,15 +619,19 @@ def _phase_handshake_plaintext(
 
 def _phase_enable_enc1103(
     sock: socket.socket, ecb_key: bytes, *, first_byte_timeout: float = 10.0,
+    dropped: Optional[list] = None,
 ) -> StreamCipher:
     """Drain framebuffer-update messages until we see the 1103 encoding entry,
     build a `StreamCipher` from its 36-byte body, then send the
     PostEncryptionToggle and drain pending traffic so the cipher's receive
     counter stays aligned with the server."""
-    cipher = _read_until_enc1103(sock, ecb_key, first_byte_timeout=first_byte_timeout)
+    # `dropped` (HPG fork) collects the messages thrown away here.
+    dropped = [] if dropped is None else dropped
+    cipher = _read_until_enc1103(sock, ecb_key, first_byte_timeout=first_byte_timeout,
+                                 dropped=dropped)
     sock.sendall(build_post_encryption_toggle())
     time.sleep(_POST_TOGGLE_SETTLE_S)
-    _drain_through_cipher(sock, cipher, timeout=0.5)
+    _drain_through_cipher(sock, cipher, timeout=0.5, dropped=dropped)
     return cipher
 
 
@@ -941,7 +960,8 @@ def connect_and_negotiate(
     else:
         _phase_handshake_plaintext(sock, advertise, hdr, curtain=curtain)
 
-    cipher = _phase_enable_enc1103(sock, ecb_key)
+    dropped: list[bytes] = []
+    cipher = _phase_enable_enc1103(sock, ecb_key, dropped=dropped)
     leftover_msgs: list[bytes] = []
     keys, (canvas_w, canvas_h, canvas_tiles) = _phase_media_offer(
         sock, cipher, audio_offer, video_offer,
@@ -960,6 +980,8 @@ def connect_and_negotiate(
         canvas_tiles=canvas_tiles,
         video_decryptor=SRTPDecryptor.from_blob(keys.video_key_s),
         leftover_msgs=leftover_msgs,
+        prompt_seen=session_offered,
+        early_sign_in=any(is_sign_in_msg(m) for m in dropped),
     )
 
 
@@ -967,6 +989,7 @@ def connect_and_negotiate(
 
 def _read_until_enc1103(
     sock: socket.socket, ecb_key: bytes, *, first_byte_timeout: float = 10.0,
+    dropped: Optional[list] = None,
 ) -> StreamCipher:
     """Buffer recv until we see a 1103 encoding entry, then construct a
     `StreamCipher` from its 36-byte body. Tolerates 0x14 UserSessionChanged
@@ -996,6 +1019,8 @@ def _read_until_enc1103(
     while pos < len(init):
         b = init[pos]
         if b == 0x14 and pos + 8 <= len(init):
+            if dropped is not None:
+                dropped.append(bytes(init[pos:pos + 8]))
             pos += 8
             continue
         if b == 0x00 and pos + 4 <= len(init):
@@ -1027,12 +1052,15 @@ def _read_until_enc1103(
     log.info("enc1103 OK")
 
     if pos < len(init):
-        cipher.decrypt_stream(bytes(init[pos:]))  # discard tail; we only want the side-effect of advancing the recv counter
+        msgs, _ = cipher.decrypt_stream(bytes(init[pos:]))  # discard tail; we only want the side-effect of advancing the recv counter
+        if dropped is not None:
+            dropped.extend(msgs)
     return cipher
 
 
 def _drain_through_cipher(
     sock: socket.socket, cipher: StreamCipher, *, timeout: float,
+    dropped: Optional[list] = None,
 ) -> None:
     """Read whatever's queued on the socket and feed it through `decrypt_stream`
     so the cipher's receive counter stays aligned with the server."""
@@ -1048,7 +1076,9 @@ def _drain_through_cipher(
         pass
     sock.settimeout(15)
     if pre:
-        cipher.decrypt_stream(bytes(pre))  # discard tail; we only want the side-effect of advancing the recv counter
+        msgs, _ = cipher.decrypt_stream(bytes(pre))  # discard tail; we only want the side-effect of advancing the recv counter
+        if dropped is not None:
+            dropped.extend(msgs)
 
 
 def _read_video_answer(

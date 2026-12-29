@@ -108,6 +108,7 @@ def bridge(monkeypatch):
     b._stop_event = _StopEvent()
     b._config = SessionConfig(host="mac", username="it", password="pw")
     b._auto_reconnect = True
+    b._prompt_seen = True
     b._auto = None
     b._auto_back_t = -1e9
     b._controller = _Viewer()

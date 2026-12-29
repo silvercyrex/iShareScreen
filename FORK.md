@@ -341,7 +341,21 @@ helping a person in their own session, and IT working in a separate session.
   open and silent for 5 s counts as nobody signed in. After the last try the page
   offers Reconnect as before. A refused login ends it at once, and a drop
   within 60 s of an automatic return is not retried (it may be somebody
-  ending the sharing, which looks the same).
+  ending the sharing, which looks the same). It only starts if the Mac had
+  asked its session question on the connection just lost (the viewer had
+  joined somebody): "nobody is signed in" is only silence, and a macOS that
+  no longer asks would look the same. Otherwise the page offers Reconnect.
+- `--stop-on-sign-in` (off by default, always on with
+  `--reconnect-after-logout`; not with `--alt-session`): a viewer at the
+  sign-in window stayed connected when somebody signed in, unasked and, on
+  27.3.1, without macOS's "observed" sign. Now the bridge closes the
+  connection, shows nothing more and offers Reconnect, whoever signed in.
+  Signs: MiscStatus (0x14) cmd 17, which is not documented, or video and
+  host reports silent for 3 s while the control connection talks. While
+  armed the bridge never asks a silent Mac for its picture again, so without
+  either sign the last picture stays. Armed on every connection without the
+  session question, so also in the login account's own session. A reload, a
+  second viewer or a new resolution does not bring the picture back.
 - While nothing is forwarded for over 10 s, the log says where video stops
   ("video stall …": UDP packets in, decrypt ok/failed, drops by reason).
 

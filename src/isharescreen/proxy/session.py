@@ -56,6 +56,7 @@ from .control import ControlServer
 from .rate_control import RCTL_INTERVAL_S, RateControl
 from .protocol.burst import BurstStarved, InitialBurst, gather_initial_burst
 from .protocol.negotiation import (
+    MISC_STATUS_SIGN_IN,
     AdvertiseDims,
     NegotiationResult,
     connect_and_negotiate,
@@ -107,6 +108,11 @@ def _is_rtcp(pkt: bytes) -> bool:
 _MEDIA_SILENCE_WARN_S = 10.0
 _MEDIA_SILENCE_END_S = 48.0
 _MEDIA_SILENCE_REOFFER_S = 20.0    # HPG fork: re-offer instead of ending
+# HPG fork: stop_on_sign_in. The Mac's video and its reports stop at a sign-in
+# while the control connection stays alive; that for this long means a sign-in.
+_SIGN_IN_SILENCE_S = 3.0
+# A re-offer with the media silent this long could start a new user's picture.
+_SIGN_IN_REOFFER_GUARD_S = 1.5
 _RESIZE_RESTART_S = 1.5           # HPG fork: see Session._check_resize_restart
 
 
@@ -365,6 +371,10 @@ class SessionConfig:
     # SessionOccupied. Set by the browser bridge for its automatic return
     # after a sign-out (--reconnect-after-logout).
     refuse_occupied: bool = False
+    # HPG fork: stop at once when somebody signs in at the Mac's screen while
+    # this session shows its sign-in window (see _check_sign_in_silence). Only
+    # for sessions the Mac let in without its session question.
+    stop_on_sign_in: bool = False
 
     # HPG fork: the frontend forwards Apple's H.264 to a browser and does not
     # use iss's own decode (ISS_WT_LOCAL_DECODE off). Then only the burst's
@@ -646,6 +656,11 @@ class Session:
         self._stall_reported = False
         self._last_tcp_rx_t = 0.0
         self._last_ctrl_event = ("", 0.0)
+        # HPG fork: stop_on_sign_in state.
+        self._sign_in_armed = False
+        self._sign_in_held = False
+        self._sign_in_callback: Optional[Callable[[str], None]] = None
+        self._silence_ctrl_t: Optional[float] = None
         # Snapshot baselines for delta computation in _log_profile_snapshot.
         self._last_rx_pkts: tuple[int, int, int] = (0, 0, 0)
         self._last_rx_bytes: tuple[int, int] = (0, 0)
@@ -1937,6 +1952,10 @@ class Session:
             recorder=self._recorder,
             refuse_occupied=cfg.refuse_occupied,
         )
+        self._sign_in_armed = (cfg.stop_on_sign_in and not cfg.alt_session
+                               and not self._negotiation.prompt_seen)
+        if self._negotiation.early_sign_in:
+            self._sign_in_suspected("the Mac said so while connecting")
 
         # Persist the post-auth transport key next to the pcap (sibling
         # `.key` file) so the recorded session decodes without a wrapper.
@@ -3824,6 +3843,8 @@ class Session:
                 # user switch). Rare; worth a line next to any stall it causes.
                 log.info("Mac reports a user session change (0x14 cmd=11)")
                 self._last_ctrl_event = ("user session change", time.monotonic())
+            if cmd == MISC_STATUS_SIGN_IN:
+                self._sign_in_suspected("the Mac said so")
             if cmd == 2:
                 log.info("remote clipboard changed; sending fetch (0x0b)")
                 try:
@@ -4163,6 +4184,14 @@ class Session:
         neg = self._negotiation
         if neg is None:
             return
+        if self._sign_in_armed:
+            # HPG fork: the Mac starts its picture again only when asked. With
+            # the media silent that may be another user's desktop.
+            last = max(self._last_video_pkt_t, self._last_host_rtcp_t)
+            if last and time.monotonic() - last >= _SIGN_IN_REOFFER_GUARD_S:
+                self._sign_in_suspected("the video had stopped")
+            if self._sign_in_held:
+                return
         from .protocol.negotiation import build_0x1c
 
         # Re-offer the media session. We reuse the same SRTP keys —
@@ -4424,6 +4453,7 @@ class Session:
                 self._maybe_reanchor_d3d11va_avc()
                 self._check_stall()
                 self._report_video_stall()
+                self._check_sign_in_silence()
                 self._check_media_liveness()
                 self._check_resize_restart()
                 self._maybe_poll_cursor()
@@ -5038,6 +5068,54 @@ class Session:
             d("rfb_msgs"), now - self._last_tcp_rx_t if self._last_tcp_rx_t else -1.0,
             f"{event} {now - event_t:.0f}s ago" if event else "none",
         )
+    # HPG fork: --stop-on-sign-in.
+    @property
+    def prompt_seen(self) -> bool:
+        """The Mac asked its session question when this session connected."""
+        return self._negotiation is not None and self._negotiation.prompt_seen
+
+    @property
+    def sign_in_armed(self) -> bool:
+        return self._sign_in_armed
+
+    @property
+    def sign_in_held(self) -> bool:
+        """Somebody signed in: nothing of this session may be shown or sent."""
+        return self._sign_in_held
+
+    def set_sign_in_callback(self, cb: Optional[Callable[[str], None]]) -> None:
+        self._sign_in_callback = cb
+
+    def _sign_in_suspected(self, why: str) -> None:
+        if not self._sign_in_armed or self._sign_in_held:
+            return
+        self._sign_in_held = True
+        log.warning("somebody signed in at the Mac's screen (%s); stopping the picture", why)
+        cb = self._sign_in_callback
+        if cb is not None:
+            cb(why)
+
+    def _check_sign_in_silence(self) -> None:
+        """The second sign of a sign-in, in case the first (MiscStatus 17) is
+        missing: no video and no host reports for _SIGN_IN_SILENCE_S while the
+        control connection keeps talking. If that is silent too, it is a
+        network problem; the picture then still isn't asked for again
+        (_schedule_post_layout_arm)."""
+        if not self._sign_in_armed or self._sign_in_held or not self._last_host_rtcp_t:
+            return
+        now = time.monotonic()
+        last = max(self._last_video_pkt_t, self._last_host_rtcp_t)
+        if now - last < _SIGN_IN_SILENCE_S:
+            self._silence_ctrl_t = None
+            return
+        if self._silence_ctrl_t is None:
+            # Not at once: after a network pause the control messages may
+            # arrive just before the first media packet.
+            if self._last_tcp_rx_t - last >= _SIGN_IN_REOFFER_GUARD_S:
+                self._silence_ctrl_t = now
+        elif now - self._silence_ctrl_t >= 1.0:
+            self._sign_in_suspected("the video stopped")
+
     def _check_media_liveness(self) -> None:
         """Tell a still screen from a dead media stream.
 

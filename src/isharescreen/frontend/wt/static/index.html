@@ -1040,6 +1040,9 @@ async function main() {
           holdStatus(trying
             ? `The Mac closed the screen, probably because somebody signed out. `
               + `Connecting again (try ${m.try} of ${m.tries})…`
+            : m.signed_in
+              ? "Somebody signed in at this Mac." + (readOnly ? " The picture was stopped."
+                  : " Click Reconnect to see the screen.")
             : m.gave_up
               ? "The Mac's screen did not come back."
                 + (m.occupied ? " Somebody may be signed in there." : "")

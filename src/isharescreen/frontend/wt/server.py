@@ -836,6 +836,7 @@ class WebTransportBridge:
         exit_on_stdin_close: bool = False,
         clipboard: bool = False,
         reconnect_after_logout: bool = False,
+        stop_on_sign_in: bool = False,
     ) -> None:
         # HPG fork: this frontend forwards the Mac's H.264 to the browsers and
         # never uses iss's own decode, so the session skips decoding the burst.
@@ -870,6 +871,13 @@ class WebTransportBridge:
         # sign-in window, never into somebody's signed-in session. Console
         # sharing only: with --alt-session the Mac always offers a choice.
         self._auto_reconnect = bool(reconnect_after_logout) and not config.alt_session
+        # HPG fork: --stop-on-sign-in (also with --reconnect-after-logout,
+        # which brings viewers to the sign-in window): see _on_sign_in.
+        self._stop_on_sign_in = (bool(stop_on_sign_in or reconnect_after_logout)
+                                 and not config.alt_session)
+        self._sign_in_stop = False      # stopped; only the Reconnect click goes on
+        self._at_free_screen = False    # the last session got no question from the Mac
+        self._prompt_seen = False       # ... or it did, so this Mac asks it
         self._auto: Optional[dict] = None   # the running automatic return
         self._auto_back_t = -1e9            # when one last brought the Mac back
         self._pending: set = set()
@@ -1499,11 +1507,33 @@ class WebTransportBridge:
         automatic return after a lost connection (shares nothing when
         somebody is signed in at the Mac)."""
         try:
+            if getattr(self, "_sign_in_stop", False):
+                # HPG fork: a page reload, another viewer or a new resolution
+                # must not bring the picture back; only the click does.
+                self._session_starting = False
+                for v in list(self.viewers):
+                    v.send_control({"type": "mac_lost", "signed_in": True})
+                return
             log.info("starting iss session (%s)", self._config.host)
-            cfg = (dataclasses.replace(self._config, refuse_occupied=True)
-                   if auto else self._config)
+            stop_on_sign_in = getattr(self, "_stop_on_sign_in", False)
+            # HPG fork: a restart (new resolution, reload) of a session that
+            # showed the sign-in window: somebody may have signed in since.
+            restart = stop_on_sign_in and getattr(self, "_at_free_screen", False)
+            cfg = self._config
+            if auto or restart or stop_on_sign_in:
+                cfg = dataclasses.replace(cfg, refuse_occupied=auto or restart,
+                                          stop_on_sign_in=stop_on_sign_in)
             session = Session(cfg)
             session.connect()
+            if stop_on_sign_in:
+                session.set_sign_in_callback(self._sign_in_seen)
+                self._prompt_seen = session.prompt_seen
+                self._at_free_screen = session.sign_in_armed
+                if session.sign_in_held:
+                    session.close()
+                    self._session_starting = False
+                    self._sign_in_seen("while connecting")
+                    return
             # Pass-through: forward Apple's H.264 access units straight to
             # viewers — NO compose, NO re-encode. The native decoder still runs
             # inside Session (it drives FIR/keyframe recovery, which the browser
@@ -1555,6 +1585,11 @@ class WebTransportBridge:
                     target=self._gate_pump_loop, name="wt-gate-pump", daemon=True)
                 self._gate_thread.start()
             self._session_attempts = 0
+            if self._held():
+                # HPG fork: somebody signed in just now; _on_sign_in may have
+                # looked for this session before it was there.
+                self._teardown_session()
+                return
             self._mac_connected_t = time.monotonic()
             # HPG fork: a session that came up any way (the Reconnect click, a
             # page reload, another viewer joining, a resolution change) ends
@@ -1575,6 +1610,11 @@ class WebTransportBridge:
             # refusals (no right to share without asking, popup unanswered)
             # don't heal on retry either. Other failures get bounded retries.
             from ...proxy.protocol.auth import AuthError as _AuthError
+            from ...proxy.protocol.negotiation import SessionOccupied
+            if isinstance(e, SessionOccupied) and not auto:
+                self._session_attempts = 0
+                self._sign_in_seen("found at a restart")
+                return
             if isinstance(e, _AuthError):
                 if auto and self._loop is not None:
                     log.error("automatic reconnect: login refused; no more tries")
@@ -1590,7 +1630,6 @@ class WebTransportBridge:
                 return
             if auto:
                 # HPG fork: the automatic return counts its own tries.
-                from ...proxy.protocol.negotiation import SessionOccupied
                 self._session_attempts -= 1
                 if self._loop is not None:
                     self._loop.call_soon_threadsafe(
@@ -1630,7 +1669,7 @@ class WebTransportBridge:
         """Cursor RX thread → fan-out one enc-1104 pixmap (RGBA8888 + hotspot)
         to every viewer. The browser turns it into the canvas CSS cursor."""
         loop = self._loop
-        if loop is None or img is None or not getattr(img, "rgba", None):
+        if loop is None or img is None or not getattr(img, "rgba", None) or self._held():
             return
         try:
             env = _cursor_envelope(img.width, img.height,
@@ -1644,7 +1683,7 @@ class WebTransportBridge:
         stereo at 48 kHz."""
         enc = self._audio_enc
         loop = self._loop
-        if enc is None or loop is None:
+        if enc is None or loop is None or self._held():
             return
         # Skip Opus encode entirely if no viewer's AudioContext is in
         # the `running` state (browser autoplay-policy default = no
@@ -1742,7 +1781,7 @@ class WebTransportBridge:
         description. The first AU also pushes a one-time geometry/codec config."""
         loop = self._loop
         session = self._session
-        if loop is None or session is None:
+        if loop is None or session is None or self._held():
             return
         # HPG fork: stage timing (first packet received -> handed to viewers).
         fwd_t = time.monotonic()
@@ -1917,7 +1956,7 @@ class WebTransportBridge:
         """Mouse-move datagrams from the browser. Fixed 13-byte format:
         [type:1=0x10][buttons:u32 BE][x:i32 BE][y:i32 BE]"""
         viewer.last_seen_t = time.monotonic()
-        if self._session is None:
+        if self._session is None or self._held():
             return
         # HPG fork: pointer input only from the one viewer with control.
         if viewer.admission is None or viewer.read_only:
@@ -2159,7 +2198,7 @@ class WebTransportBridge:
         if kind == "reconnect":
             self._reconnect_after_mac_lost()
             return
-        if self._session is None:
+        if self._session is None or self._held():
             return
         try:
             if kind == "mouse":
@@ -2200,7 +2239,7 @@ class WebTransportBridge:
 
     def _on_mac_clipboard(self, text: str) -> None:
         """Session TCP thread: text was copied on the Mac."""
-        if not text:
+        if not text or self._held():
             return
         # Our own paste coming back from the Mac is skipped once; any other
         # text ends that, so a later real copy of the same text still arrives.
@@ -2280,6 +2319,13 @@ class WebTransportBridge:
         msg = {"type": "mac_lost"}
         auto = getattr(self, "_auto_reconnect", False) and self._has_controller()
         now = time.monotonic()
+        if auto and not getattr(self, "_prompt_seen", False):
+            # "Nobody is signed in" is only the Mac staying silent. That counts
+            # when this Mac did ask its question at the start of the connection
+            # just lost; a macOS that no longer asks looks the same.
+            log.info("automatic reconnect: not trying, the Mac had not asked its "
+                     "session question on this connection")
+            auto = False
         if auto and now - getattr(self, "_auto_back_t", -1e9) < _AUTO_RECONNECT_QUIET_S:
             # The login account's own session gives no prompt, so a second
             # drop this soon may be the sharing ended by hand: ask instead.
@@ -2323,6 +2369,8 @@ class WebTransportBridge:
     def _mac_back(self) -> None:
         """On the loop: a new Mac session is up while the bridge was waiting
         after a lost connection; every viewer's page drops its notice."""
+        if getattr(self, "_sign_in_stop", False):
+            return
         self._mac_lost_reconnecting = False
         if getattr(self, "_auto", None) is not None:
             log.info("automatic reconnect: the Mac is back (try %d)", self._auto["try"])
@@ -2339,6 +2387,8 @@ class WebTransportBridge:
         log.info("viewer asked to reconnect to the Mac")
         # The other viewers' pages are told by _mac_back once it is up.
         self._mac_lost_reconnecting = True
+        self._sign_in_stop = False
+        self._at_free_screen = False      # asked for by hand: share what is there
         a = getattr(self, "_auto", None)
         if a is not None and a["handle"] is None:
             # An automatic try is running: it either brings the Mac back, or
@@ -2347,6 +2397,39 @@ class WebTransportBridge:
             return
         self._auto_cancel()
         self._restart_session("wt-session-macreconnect")
+
+    # -- HPG fork: somebody signs in while the viewer is at the sign-in window
+
+    def _held(self) -> bool:
+        return getattr(self._session, "sign_in_held", False) is True
+
+    def _sign_in_seen(self, why: str) -> None:
+        """Any thread."""
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._on_sign_in, why)
+
+    def _on_sign_in(self, why: str) -> None:
+        """On the loop. The person who signed in never agreed to be watched,
+        and macOS shows them no sign of it until the viewer uses the mouse. So
+        the connection ends, whoever it was (the Mac does not say when it is
+        the login account), and only the Reconnect click brings it back."""
+        if self._sign_in_stop or (self._stop_event is not None
+                                  and self._stop_event.is_set()):
+            return
+        self._sign_in_stop = True
+        self._auto_cancel()
+        waiting = getattr(self, "_mac_lost", False)
+        self._mac_lost = True
+        log.warning("sign-in at the Mac: picture stopped (%s); waiting for the "
+                    "viewer to reconnect", why)
+        self._last_keyframe_env, self._last_config_env = {}, None
+        threading.Thread(target=self._teardown_session,
+                         name="wt-session-signin", daemon=True).start()
+        for v in list(self.viewers):
+            v.send_control({"type": "mac_lost", "signed_in": True})
+        if not waiting and self._loop is not None:
+            self._mac_lost_handle = self._loop.call_later(
+                _MAC_LOST_WAIT_S, self._mac_lost_expired)
 
     # -- HPG fork: automatic return after a sign-out (--reconnect-after-logout)
 
