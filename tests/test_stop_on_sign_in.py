@@ -192,6 +192,27 @@ def test_every_viewer_is_stopped(b):
     assert len(_Mac.made) == 1                     # nothing connects by itself
 
 
+@pytest.mark.parametrize("why, or_out", [
+    ("the Mac said so", False), ("while connecting", False), ("found at a restart", False),
+    ("the video stopped", True), ("the Mac restarted its video", True),
+    ("no certain answer who is signed in", True), ("signed out while connecting", True)])
+def test_the_page_only_names_a_sign_in_that_is_certain(b, why, or_out):
+    want = dict(NOTICE, or_out=True) if or_out else NOTICE
+    b._on_sign_in(why)
+    assert _last(b) == want
+    b.viewers.append(_Viewer())                    # a page that comes later
+    b._start_session_thread()
+    assert b.viewers[-1].controls[-1] == want
+
+
+def test_the_reason_found_while_connecting_reaches_the_page(b, monkeypatch):
+    b._teardown_session()
+    _Mac.held = True
+    monkeypatch.setattr(_Mac, "sign_in_why", "signed out while connecting", raising=False)
+    b._start_session_thread()
+    assert _last(b) == dict(NOTICE, or_out=True)
+
+
 def test_nothing_leaves_a_held_session(b, monkeypatch):
     sent = []
     monkeypatch.setattr(b, "_broadcast_frame", lambda *a: sent.append(a))
@@ -303,6 +324,8 @@ def test_a_second_look_before_the_first_picture(mac, monkeypatch, first, second,
     mac.s._connected = False
     mac.s.connect()
     assert mac.s.sign_in_held is held
+    # Only another name is certainly a sign-in.
+    assert (mac.s.sign_in_why in session_mod.SIGN_IN_OR_OUT) is (held and second not in ("Ann", "Bob"))
 
 
 def test_a_repeated_handshake_sticks_to_the_first_answer(mac, monkeypatch):

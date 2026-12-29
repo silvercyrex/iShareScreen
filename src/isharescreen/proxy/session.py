@@ -114,6 +114,12 @@ _MEDIA_SILENCE_REOFFER_S = 20.0    # HPG fork: re-offer instead of ending
 _SIGN_IN_SILENCE_S = 3.0
 # A re-offer with the media silent this long could start a new user's picture.
 _SIGN_IN_REOFFER_GUARD_S = 1.5
+# The signs that only say "another session is at the screen now": a sign-out
+# of the login account looks the same (27.3.1), and a sign-in may show them
+# just before the Mac says so. The other signs are a sign-in.
+SIGN_IN_OR_OUT = frozenset((
+    "the video stopped", "the video had stopped", "the Mac restarted its video",
+    "no certain answer who is signed in", "signed out while connecting"))
 # 0x3f2 this soon after connecting still belongs to the connection's setup.
 _SETUP_SETTLE_S = 2.0
 _RESIZE_RESTART_S = 1.5           # HPG fork: see Session._check_resize_restart
@@ -664,6 +670,7 @@ class Session:
         # HPG fork: stop_on_sign_in state.
         self._sign_in_armed = False
         self._sign_in_held = False
+        self._sign_in_why = ""
         self._sign_in_callback: Optional[Callable[[str], None]] = None
         self._silence_ctrl_t: Optional[float] = None
         self._setup_done_t = 0.0
@@ -5113,6 +5120,11 @@ class Session:
         """Somebody signed in: nothing of this session may be shown or sent."""
         return self._sign_in_held
 
+    @property
+    def sign_in_why(self) -> str:
+        """The sign that set sign_in_held; see SIGN_IN_OR_OUT."""
+        return self._sign_in_why
+
     def set_sign_in_callback(self, cb: Optional[Callable[[str], None]]) -> None:
         self._sign_in_callback = cb
 
@@ -5151,7 +5163,8 @@ class Session:
             log.warning("second look at who is signed in failed: %s", look.get("error", "timeout"))
             self._sign_in_suspected("no certain answer who is signed in")
         elif look["user"] != look["first"]:
-            self._sign_in_suspected("while connecting")
+            self._sign_in_suspected("while connecting" if look["user"]
+                                    else "signed out while connecting")
         else:
             log.info("second look: the same as at the start")
 
@@ -5162,8 +5175,10 @@ class Session:
     def _sign_in_suspected(self, why: str) -> None:
         if not self._sign_in_armed or self._sign_in_held:
             return
+        self._sign_in_why = why
         self._sign_in_held = True
-        log.warning("somebody signed in at the Mac's screen (%s); stopping the picture", why)
+        log.warning("somebody signed in%s at the Mac's screen (%s); stopping the picture",
+                    " or out" if why in SIGN_IN_OR_OUT else "", why)
         cb = self._sign_in_callback
         if cb is not None:
             cb(why)

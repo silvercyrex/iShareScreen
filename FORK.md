@@ -328,8 +328,8 @@ helping a person in their own session, and IT working in a separate session.
 - A Screen Sharing or Remote Management settings change makes the Mac close
   its viewers (so does the person at the Mac ending the sharing; the bridge
   cannot tell which). The page now says "the Mac closed the connection" and
-  offers Reconnect (same login) to the controlling viewer, instead of
-  showing the last picture; nobody reconnecting for 10 minutes ends it.
+  offers Reconnect (same login) to the controlling viewer, on an empty
+  screen; nobody reconnecting for 10 minutes ends it.
   A session that comes back any other way (a new viewer link, a resolution
   change) ends that wait too, and every viewer's notice clears.
 - `--reconnect-after-logout` (off by default; console sharing only, not with
@@ -365,6 +365,14 @@ helping a person in their own session, and IT working in a separate session.
   shown). So before the first picture a second, short connection asks once
   more; a different or uncertain answer stops it, and repeated handshakes and
   retries keep to the first answer.
+  A sign-out of the login account itself (it was the one at the screen) can
+  leave the connection open and only stop the video (27.3.1), and a sign-in
+  can look the same shortly before the message comes. So the page says
+  "signed in" only after the message or another name, otherwise "signed in
+  or out".
+- Every stop (sign-in or sign-out, the Mac closing the connection, a lost
+  link, the end of the session) empties the page's screen at once; it stays
+  empty until the next picture. Nobody's desktop stays standing.
 - While nothing is forwarded for over 10 s, the log says where video stops
   ("video stall …": UDP packets in, decrypt ok/failed, drops by reason).
 

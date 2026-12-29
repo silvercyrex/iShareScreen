@@ -59,7 +59,7 @@ from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ProtocolNegotiated, QuicEvent
 
 from ...proxy.protocol.rfb import MIN_DISPLAY_H, MIN_DISPLAY_W
-from ...proxy.session import Session, SessionConfig
+from ...proxy.session import SIGN_IN_OR_OUT, Session, SessionConfig
 from ...proxy.media.avc_nalu import au_is_keyframe, au_has_sps
 from ...proxy.media.avc import _patch_avc_sps_dpb, _sps_signal_no_reorder
 from ...proxy.media.video_diag import sps_summary
@@ -876,6 +876,7 @@ class WebTransportBridge:
         self._stop_on_sign_in = (bool(stop_on_sign_in or reconnect_after_logout)
                                  and not config.alt_session)
         self._sign_in_stop = False      # stopped; only the Reconnect click goes on
+        self._sign_in_msg = {"type": "mac_lost", "signed_in": True}
         # Who the last session showed ("" = nobody named); None = not chosen
         # yet, so the next session shows whoever is there.
         self._shown_user: Optional[str] = None
@@ -1514,7 +1515,7 @@ class WebTransportBridge:
                 # must not bring the picture back; only the click does.
                 self._session_starting = False
                 for v in list(self.viewers):
-                    v.send_control({"type": "mac_lost", "signed_in": True})
+                    v.send_control(self._sign_in_msg)
                 return
             log.info("starting iss session (%s)", self._config.host)
             stop_on_sign_in = getattr(self, "_stop_on_sign_in", False)
@@ -1542,7 +1543,7 @@ class WebTransportBridge:
                 if session.sign_in_held:
                     session.close()
                     self._session_starting = False
-                    self._sign_in_seen("while connecting")
+                    self._sign_in_seen(session.sign_in_why)
                     return
             # Pass-through: forward Apple's H.264 access units straight to
             # viewers — NO compose, NO re-encode. The native decoder still runs
@@ -2435,8 +2436,11 @@ class WebTransportBridge:
         self._last_keyframe_env, self._last_config_env = {}, None
         threading.Thread(target=self._teardown_session,
                          name="wt-session-signin", daemon=True).start()
+        self._sign_in_msg = {"type": "mac_lost", "signed_in": True}
+        if why in SIGN_IN_OR_OUT:
+            self._sign_in_msg["or_out"] = True
         for v in list(self.viewers):
-            v.send_control({"type": "mac_lost", "signed_in": True})
+            v.send_control(self._sign_in_msg)
         if not waiting and self._loop is not None:
             self._mac_lost_handle = self._loop.call_later(
                 _MAC_LOST_WAIT_S, self._mac_lost_expired)

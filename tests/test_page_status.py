@@ -25,3 +25,17 @@ def test_a_broken_link_ends_like_a_closed_one():
     # read() throws when the link breaks; only nextStream() may call it.
     assert PAGE.count("await reader.read()") == 0
     assert PAGE.count("await nextStream()") == 2
+
+
+def test_every_stop_empties_the_screen():
+    # Nobody's desktop may stay on the page once the picture has stopped.
+    for start in ('m.type === "auth_failed"', 'm.type === "ended"', 'm.type === "mac_lost"'):
+        assert "blankScreen();" in PAGE.split(start)[1].split("holdStatus(")[0], start
+    for before in PAGE.split('holdStatus("The connection was lost.')[:-1]:
+        assert before.rstrip().endswith("blankScreen();")
+
+
+def test_nothing_is_drawn_after_a_stop_until_the_next_config():
+    envelope = PAGE.split("function handleEnvelope(")[1]
+    assert envelope.index("applyConfig(") < envelope.index("if (blanked) return;") < envelope.index("feedAU(")
+    assert PAGE.count("blanked = false;") == 2      # its declaration and applyConfig

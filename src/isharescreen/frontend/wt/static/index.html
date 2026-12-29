@@ -786,6 +786,25 @@ async function main() {
     try { send({ type: "keyframe" }); } catch (e) {}
   }
 
+  // HPG fork: every stop empties the screen at once, so nobody's desktop
+  // stays on it. Whatever still arrives from before is dropped; the config
+  // that starts each new picture ends it.
+  let blanked = false;
+  function blankScreen() {
+    blanked = true;
+    if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
+    try { if (decoder) decoder.close(); } catch (e) {}
+    decoder = null;
+    routeFifo = []; awaitingKey = true;
+    pending.clear(); nextSeq = -1;
+    for (const f of pendingFrames) { if (f) { try { f.close(); } catch (e) {} } }
+    pendingFrames.length = 0;
+    ctx.fillStyle = "#000";        // painted, not only reset: the canvas is
+    ctx.fillRect(0, 0, canvas.width, canvas.height);   // desynchronized
+    canvas.style.cursor = "";
+    _lastCursorKey = "";
+  }
+
   function drainReorder() {
     if (nextSeq < 0) nextSeq = Math.min(...pending.keys());
     while (pending.has(nextSeq)) {
@@ -895,6 +914,7 @@ async function main() {
   }
 
   function applyConfig(cfg) {
+    blanked = false;
     geom = cfg;
     numTiles = Math.max(1, cfg.num_tiles | 0);
     tileH = (cfg.tile_h | 0) || Math.floor(cfg.canvas_h / numTiles);
@@ -1022,9 +1042,11 @@ async function main() {
           setSourceUrl(m.source_url);
           clipOn = !!m.clipboard && !readOnly;
         } else if (m.type === "auth_failed") {
+          blankScreen();
           holdStatus("This viewer link isn't valid any more. Open the session again.", "err",
                      {detail: `not allowed: ${m.reason || "refused"}`, final: true});
         } else if (m.type === "ended") {
+          blankScreen();
           pwBox.style.display = "none";
           reconnectBtn.style.display = "none";
           holdStatus("The session has ended.", "err",
@@ -1036,12 +1058,15 @@ async function main() {
           // the person at the Mac ended the sharing). The controller decides.
           // With --reconnect-after-logout the bridge first tries by itself
           // (auto + try/tries), then gives up (gave_up) with the button.
+          // or_out: the Mac doesn't say whether it was a sign-in or a sign-out.
           const trying = m.auto && !m.gave_up;
+          blankScreen();
           holdStatus(trying
             ? `The Mac closed the screen, probably because somebody signed out. `
               + `Connecting again (try ${m.try} of ${m.tries})…`
             : m.signed_in
-              ? "Somebody signed in at this Mac." + (readOnly ? " The picture was stopped."
+              ? (m.or_out ? "Somebody signed in or out at this Mac."
+                          : "Somebody signed in at this Mac.") + (readOnly ? " The picture was stopped."
                   : " Click Reconnect to see the screen.")
             : m.gave_up
               ? "The Mac's screen did not come back."
@@ -1052,8 +1077,8 @@ async function main() {
         } else if (m.type === "mac_back") {
           // A new Mac session is up (someone reconnected, or it was started
           // another way): every viewer drops the notice and the button.
-          // The old picture stays until the new one is there (2-4 s), so the
-          // bar doesn't say "Connected" before that.
+          // The screen stays empty until the new picture is there (2-4 s),
+          // so the bar doesn't say "Connected" before that.
           reconnectBtn.style.display = "none";
           holdStatus("The Mac is back. Waiting for the picture…", "",
                      {picture: true, ms: 20000});
@@ -1818,6 +1843,7 @@ async function main() {
       return;
     }
     if (tag === 4) { applyCursor(payload); return; }  // enc-1104 cursor
+    if (blanked) return;
     if (tag !== 0 && tag !== 1) return;
     if (!decoder) return;          // config not seen yet
     if (ordered) {
@@ -1881,6 +1907,7 @@ async function main() {
         srvLog("info", "single-stream reset — resyncing on next stream");
       }
     }
+    blankScreen();
     holdStatus("The connection was lost. Close this session and connect again.", "err",
              {detail: "WT closed", final: true});
     return;
@@ -1920,6 +1947,7 @@ async function main() {
     // stream is now unawaited, so swallow it here (drainReorder covers the gap)
     // rather than leak an unhandled rejection.
   }
+  blankScreen();
   holdStatus("The connection was lost. Close this session and connect again.", "err",
              {detail: "WT closed", final: true});
 }
