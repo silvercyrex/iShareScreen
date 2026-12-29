@@ -1049,9 +1049,11 @@ async function main() {
         } else if (m.type === "mac_back") {
           // A new Mac session is up (someone reconnected, or it was started
           // another way): every viewer drops the notice and the button.
-          releaseStatus();
+          // The old picture stays until the new one is there (2-4 s), so the
+          // bar doesn't say "Connected" before that.
           reconnectBtn.style.display = "none";
-          setStatus("Connected to the Mac again", "ok");
+          holdStatus("The Mac is back. Waiting for the picture…", "",
+                     {picture: true, ms: 20000});
         } else if (m.type === "clipboard" && clipOn && typeof m.text === "string") {
           macClipText = m.text;
           copyMacClip();
