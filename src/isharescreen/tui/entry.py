@@ -25,9 +25,9 @@ def main() -> int:
     # A connection / session on the command line (`--host …`), or the
     # script/help flags, run the cli directly with no GUI — this is also how
     # the GUI form launches the actual session under the hood.
-    # HPG fork: --mac-relay replaces --host (also as --flag=value).
+    # HPG fork: --mac-relay and --app replace --host (also as --flag=value).
     if "--host" in argv or any(a.split("=", 1)[0] in _CLI_ROUTING_FLAGS
-                               or a.split("=", 1)[0] == "--mac-relay"
+                               or a.split("=", 1)[0] in ("--mac-relay", "--app")
                                for a in argv):
         from isharescreen.cli import main as cli_main
         return cli_main()

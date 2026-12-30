@@ -211,9 +211,21 @@ def _make_parser() -> argparse.ArgumentParser:
         "(replaces --host/--port)",
     )
     g.add_argument(
+        "--app", action="store_true",
+        help="local viewer app: serve the page on 127.0.0.1 with a free port "
+        "and a one-time token, open it in its own Edge/Chrome window, and exit "
+        "when that window closes. Without --password-stdin the page asks for "
+        "the Mac password",
+    )
+    g.add_argument(
         "--exit-on-stdin-close", action="store_true",
         help="end the session and exit when stdin is closed: a launcher's "
         "stop signal that also works on Windows (keep stdin open as a pipe)",
+    )
+    g.add_argument(
+        "--app-browser", default="", metavar="PATH",
+        help="with --app: the Chromium-family browser to open (default: Edge "
+        "on Windows, else Chrome/Chromium; else the default browser)",
     )
     g.add_argument(
         "--source-url", default=FORK_SOURCE_URL, metavar="URL",
@@ -502,7 +514,8 @@ def _build_session_config(args: argparse.Namespace) -> SessionConfig:
     cli_password = _password_from_args(args)
     relay = _parse_relay(args.mac_relay) if getattr(args, "mac_relay", None) else None
     host, port = relay if relay else (args.host, args.port)
-    window_password = getattr(args, "ask_password", False) and not cli_password
+    page_password = ((getattr(args, "app", False) or getattr(args, "ask_password", False))
+                     and not cli_password)
     cli_advertise = _parse_advertise(args.advertise)
     # For a fixed --advertise WxH, the --hidpi mode determines the backing
     # scale. 'on'/'off' are display-independent so we resolve them here
@@ -531,7 +544,7 @@ def _build_session_config(args: argparse.Namespace) -> SessionConfig:
     missing = [
         label for label, value in
         (("--host", host), ("-u/--user", args.user),
-         ("--password-stdin", cli_password or window_password))
+         ("--password-stdin", cli_password or page_password))
         if not value
     ]
     if missing:
@@ -605,7 +618,7 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
     """Open the selected frontend. Default is the browser (WebTransport +
     WebCodecs, H.264 pass-through) since every machine has a browser; the
     native wgpu/desktop viewer stays available via --frontend desktop."""
-    if args.frontend == "desktop":
+    if args.frontend == "desktop" and not args.app:
         # Auto codec ladder: offer HEVC when this machine has a HEVC 4:4:4
         # hardware decoder (VideoToolbox / generic HW / QSV), else fall back to
         # H.264 (libav-avc420, HW with SW floor). Only force AVC here — when
@@ -688,20 +701,29 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
         admission = TicketVerifier(_read_ticket_key(args.ticket_key_file),
                                    host=config.host, port=config.port)
     else:
-        admission = TokenVerifier(read_only=args.view_only)
+        admission = TokenVerifier(read_only=args.view_only, one_time=args.app)
+    bind, bridge_port = args.bind, args.bridge_port
+    if args.app:
+        from isharescreen.frontend.wt.app import free_port
+        bind = "127.0.0.1"
+        bridge_port = free_port(bind)
     return run_browser(
-        config, port=args.bridge_port,
+        config, port=bridge_port,
         trust_cert_for_safari=getattr(args, "trust_cert_for_safari", False),
-        bind=args.bind,
+        bind=bind,
         admission=admission,
         events=EventSink(args.events, args.connection_name or config.host),
-        serve_page=args.serve_page,
+        serve_page=args.serve_page or args.app,
         view_only=args.view_only,
         linger_s=args.linger,
         idle_timeout_s=args.idle_timeout,
-        exit_after_session=args.exit_after_session,
+        exit_after_session=args.exit_after_session or args.app,
         source_url=args.source_url,
+        app=args.app,
+        app_browser=args.app_browser,
         exit_on_stdin_close=args.exit_on_stdin_close,
+        password_from_page=args.app and not config.password,
+        mac_name=args.connection_name or args.host or config.host,
         clipboard=args.clipboard == "text",
         reconnect_after_logout=args.reconnect_after_logout,
         stop_on_sign_in=args.stop_on_sign_in,

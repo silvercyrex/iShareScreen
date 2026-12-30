@@ -63,8 +63,11 @@ class WindowKeys:
         self._send(down, keysym)
 
     def on_char(self, _w, codepoint) -> None:
-        self._send(True, codepoint)
-        self._send(False, codepoint)
+        # Beyond Latin-1 (€, œ, ł): X11's Unicode keysym; the Mac ignores the
+        # bare code point.
+        keysym = codepoint | 0x01000000 if codepoint > 0xFF else codepoint
+        self._send(True, keysym)
+        self._send(False, keysym)
 
     def focus_lost(self) -> None:
         self._altgr = False

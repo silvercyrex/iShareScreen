@@ -73,7 +73,7 @@ def cases(name, hkl):
     for n, ch in CHARS.items():
         p = where(ch, hkl)
         if not p: continue
-        (sc, st), ks = p, hex(ord(ch)); k = (sc, 0)
+        (sc, st), ks = p, hex(ord(ch) if ord(ch) < 256 else 0x01000000 | ord(ch)); k = (sc, 0)   # the Mac takes the euro sign only as a Unicode keysym
         if st == 6:
             only = f"+{ks} -{ks}"
             out += [(f"AltGr -> {n}", [(RALT, 1), (k, 1), (k, 0), (RALT, 0)], only), (f"AltGr -> {n}, AltGr up first", [(RALT, 1), (k, 1), (RALT, 0), (k, 0)], only)]

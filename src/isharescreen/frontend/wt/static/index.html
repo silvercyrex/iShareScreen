@@ -122,6 +122,20 @@
   }
   /* HPG fork: key bar (latching modifiers + keys a browser can't send). */
   #keybar { flex: 0 0 auto; display: flex; gap: 3px; align-items: center; }
+  /* HPG fork: Mac password form (--app without a password given) */
+  #pwbox { position: fixed; inset: 0; display: none; align-items: center;
+    justify-content: center; background: rgba(0,0,0,.55); z-index: 20; }
+  #pwbox form { background: #1c1c1e; color: #eee; padding: 20px 22px; border-radius: 10px;
+    min-width: 300px; display: flex; flex-direction: column; gap: 10px;
+    border: 1px solid rgba(255,255,255,.12); box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  #pwtitle { font-weight: 600; }
+  #pwbox input, #pwbox button { font: inherit; padding: 8px 10px; border-radius: 6px; }
+  #pwbox input { background: #2c2c2e; color: #fff; border: 1px solid rgba(255,255,255,.18); outline: none; }
+  #pwbox input:focus { border-color: rgba(90,170,255,.8); }
+  #pwbox button { background: rgba(20,120,220,.9); color: #fff; border: 1px solid rgba(90,170,255,.6);
+    cursor: pointer; font-weight: 600; }
+  #pwbox button:hover { background: rgba(40,140,240,1); }
+  #pwerr { color: #ff6b6b; min-height: 1.2em; }
   #keybar button, #keybar select {
     background: rgba(255,255,255,.08); color: #fff;
     border: 1px solid rgba(255,255,255,.18); border-radius: 4px;
@@ -135,6 +149,12 @@
 </head>
 <body>
 <div id="stage"><canvas id="screen" width="1280" height="800"></canvas></div>
+<div id="pwbox"><form id="pwform" autocomplete="off">
+  <div id="pwtitle">Mac password</div>
+  <input id="pwinput" type="password" autocomplete="current-password" aria-label="Mac password">
+  <div id="pwerr"></div>
+  <button type="submit">Connect</button>
+</form></div>
 <div id="topbar">
   <span id="status">Connecting…</span>
   <span id="keybar" role="toolbar" aria-label="Keys for the Mac">
@@ -1027,9 +1047,12 @@ async function main() {
                      {detail: `not allowed: ${m.reason || "refused"}`, final: true});
         } else if (m.type === "ended") {
           blankScreen();
+          pwBox.style.display = "none";
           reconnectBtn.style.display = "none";
           holdStatus("The session has ended.", "err",
                      {detail: `session ended: ${m.reason || ""}`, final: true});
+        } else if (m.type === "need_password") {
+          showPasswordBox(m);
         } else if (m.type === "mac_lost") {
           // HPG fork: the Mac closed the connection (a settings change, or
           // the person at the Mac ended the sharing). The controller decides.
@@ -1094,6 +1117,31 @@ async function main() {
         b.setAttribute("aria-pressed", on ? "true" : "false");
       }
     });
+  // HPG fork: the Mac password, typed here (iss --app without a password);
+  // it goes to iss over this connection only.
+  const pwBox = document.getElementById("pwbox");
+  function showPasswordBox(m) {
+    document.getElementById("pwtitle").textContent =
+      `Mac password for ${m.user || "?"} on ${m.name || "the Mac"}`;
+    const left = m.tries_left;
+    document.getElementById("pwerr").textContent = m.error
+      ? `${m.error} (${left} ${left === 1 ? "try" : "tries"} left)` : "";
+    pwBox.style.display = "flex";
+    const inp = document.getElementById("pwinput");
+    inp.value = "";
+    inp.focus();
+    holdStatus("Waiting for the Mac password", "", {picture: true});
+  }
+  document.getElementById("pwform").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("pwinput");
+    const v = inp.value;
+    inp.value = "";
+    if (!v) return;
+    pwBox.style.display = "none";
+    send({type: "mac_password", password: v});
+    holdStatus("Signing in to the Mac…", "", {picture: true});
+  });
 
   function setKeybarEnabled(on) {
     for (const el of keybar.querySelectorAll("button, select")) el.disabled = !on;
@@ -1403,7 +1451,7 @@ async function main() {
     letterDown(ks, pendingPasteCmd, pendingPasteCode);
   }
   document.addEventListener("paste", (e) => {
-    if (!clipOn) return;
+    if (!clipOn || pwBox.contains(e.target)) return;
     e.preventDefault();
     const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
     if (text.length > CLIP_MAX) {
@@ -1418,6 +1466,7 @@ async function main() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (pwBox.contains(e.target)) return;   // HPG fork: typing the Mac password
     if (e.metaKey && e.key === "w") return;  // let the user close the tab
     if (IS_WINDOWS_VIEWER && altGr.keydown(e)) { e.preventDefault(); return; }
     if (isPasteKey(e) && !e.repeat) {
@@ -1435,6 +1484,7 @@ async function main() {
     if (ks) letterDown(ks, isCmdShortcut(e), e.code);
   });
   document.addEventListener("keyup", (e) => {
+    if (pwBox.contains(e.target)) return;
     e.preventDefault();
     if (IS_WINDOWS_VIEWER && altGr.keyup(e)) return;
     releasePendingPaste();   // HPG fork: no paste event came; send the V now
@@ -2059,7 +2109,12 @@ const IS_WINDOWS_VIEWER = /Win/i.test(navigator.platform);
 const IS_MAC_VIEWER = /Mac|iPhone|iPad/i.test(navigator.platform);
 function keysymFromEvent(e) {
   const k = e.key;
-  if (k.length === 1) return k.charCodeAt(0);
+  // HPG fork: characters beyond Latin-1 (€, œ, ł, typographic quotes) go out
+  // as X11's Unicode keysyms; the Mac ignores the bare code point.
+  if ([...k].length === 1) {
+    const c = k.codePointAt(0);
+    return c > 0xff ? 0x01000000 | c : c;
+  }
   const M = {
     Enter: 0xff0d, Tab: 0xff09, Backspace: 0xff08, Escape: 0xff1b,
     ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54,
