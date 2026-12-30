@@ -367,9 +367,9 @@ helping a person in their own session, and IT working in a separate session.
   retries keep to the first answer.
   A sign-out of the login account itself (it was the one at the screen) can
   leave the connection open and only stop the video (27.3.1), and a sign-in
-  can look the same shortly before the message comes. So the page says
-  "signed in" only after the message or another name, otherwise "signed in
-  or out".
+  can look the same shortly before the message comes; the message itself came
+  at one such sign-out too. So the page says "signed in" only when the Mac
+  names another person, otherwise "signed in or out".
 - Every stop (sign-in or sign-out, the Mac closing the connection, a lost
   link, the end of the session) empties the page's screen at once; it stays
   empty until the next picture. Nobody's desktop stays standing.

@@ -312,7 +312,9 @@ _SS_CERTAIN_WAIT_S = 5.0
 
 
 # HPG fork: MiscStatus (0x14) cmd 17. Not documented; on macOS 27.3.1 it came
-# once per sign-in at the Mac's screen, 5-7 s after Enter, and at no other time.
+# once per sign-in at the Mac's screen (3-7 s after Enter), at a user switch, and
+# once when the account at the screen was signed out from outside: the session at
+# the screen changed.
 MISC_STATUS_SIGN_IN = 17
 
 

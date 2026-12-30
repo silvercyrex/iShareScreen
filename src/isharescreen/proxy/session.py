@@ -114,10 +114,11 @@ _MEDIA_SILENCE_REOFFER_S = 20.0    # HPG fork: re-offer instead of ending
 _SIGN_IN_SILENCE_S = 3.0
 # A re-offer with the media silent this long could start a new user's picture.
 _SIGN_IN_REOFFER_GUARD_S = 1.5
-# The signs that only say "another session is at the screen now": a sign-out
-# of the login account looks the same (27.3.1), and a sign-in may show them
-# just before the Mac says so. The other signs are a sign-in.
+# The signs that only say "another session is at the screen now". The Mac's own
+# message is one of them: 27.3.1 also sent it when the login account was signed
+# out. Only another person's name is certainly a sign-in.
 SIGN_IN_OR_OUT = frozenset((
+    "the Mac said so", "the Mac said so while connecting",
     "the video stopped", "the video had stopped", "the Mac restarted its video",
     "no certain answer who is signed in", "signed out while connecting"))
 # 0x3f2 this soon after connecting still belongs to the connection's setup.

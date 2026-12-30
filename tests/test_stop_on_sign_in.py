@@ -180,6 +180,7 @@ def b(bridge, monkeypatch):                        # noqa: F811
 
 
 NOTICE = {"type": "mac_lost", "signed_in": True}
+IN_OR_OUT = dict(NOTICE, or_out=True)
 
 
 def test_every_viewer_is_stopped(b):
@@ -188,16 +189,17 @@ def test_every_viewer_is_stopped(b):
     first.sign_in_held = True
     first.cb("the Mac said so")
     assert first.closed and b._session is None
-    assert all(v.controls[-1] == NOTICE for v in b.viewers)
+    assert all(v.controls[-1] == IN_OR_OUT for v in b.viewers)
     assert len(_Mac.made) == 1                     # nothing connects by itself
 
 
 @pytest.mark.parametrize("why, or_out", [
-    ("the Mac said so", False), ("while connecting", False), ("found at a restart", False),
+    ("the Mac said so", True), ("the Mac said so while connecting", True),
+    ("while connecting", False), ("found at a restart", False),
     ("the video stopped", True), ("the Mac restarted its video", True),
     ("no certain answer who is signed in", True), ("signed out while connecting", True)])
 def test_the_page_only_names_a_sign_in_that_is_certain(b, why, or_out):
-    want = dict(NOTICE, or_out=True) if or_out else NOTICE
+    want = IN_OR_OUT if or_out else NOTICE
     b._on_sign_in(why)
     assert _last(b) == want
     b.viewers.append(_Viewer())                    # a page that comes later
@@ -210,7 +212,7 @@ def test_the_reason_found_while_connecting_reaches_the_page(b, monkeypatch):
     _Mac.held = True
     monkeypatch.setattr(_Mac, "sign_in_why", "signed out while connecting", raising=False)
     b._start_session_thread()
-    assert _last(b) == dict(NOTICE, or_out=True)
+    assert _last(b) == IN_OR_OUT
 
 
 def test_nothing_leaves_a_held_session(b, monkeypatch):
@@ -279,7 +281,7 @@ def test_a_viewer_that_joined_is_stopped_at_a_user_switch(b):
     s = b._session
     s.sign_in_held = True
     s.cb("the Mac said so")
-    assert s.closed and b._session is None and _last(b) == NOTICE
+    assert s.closed and b._session is None and _last(b) == IN_OR_OUT
 
 
 def test_ends_after_ten_minutes_like_any_lost_mac(b):
