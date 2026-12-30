@@ -25,17 +25,8 @@ from ...proxy.protocol.rfb import MIN_DISPLAY_H, MIN_DISPLAY_W
 from ...proxy.session import Session, SessionConfig
 from .audio_sink import make_audio_sink
 from .gpu import Renderer
-from .keymap import GLFW_KEY_TO_X11, glfw_button_to_rfb_bit
-
-
-# X11 keysyms for the Cmd-equivalent (Super_L / Super_R). When Ctrl→Cmd
-# remap is on we substitute these for KEY_LEFT_CONTROL / KEY_RIGHT_CONTROL
-# so the user's Linux Ctrl+C / Ctrl+A / Ctrl+V etc. land as Cmd+C/A/V
-# on the macOS host. The Linux WM (GNOME) typically grabs the actual
-# Super key for the activities overview, so without this remap there's
-# no usable way to trigger Cmd-shortcuts on the Mac.
-_KEYSYM_SUPER_L = 0xffeb
-_KEYSYM_SUPER_R = 0xffec
+from .keymap import glfw_button_to_rfb_bit
+from .keys import WindowKeys
 
 
 log = logging.getLogger(__name__)
@@ -662,49 +653,8 @@ def run(
     if ctrl_as_cmd:
         log.info("input: Ctrl→Cmd remap on (set ISS_CTRL_AS_CMD=0 to disable)")
 
-    def on_key(_w, key, _scancode, action, mods):
-        if action not in (glfw.PRESS, glfw.RELEASE, glfw.REPEAT):
-            return
-        # Force-IDR (formerly local F12) now lives in the TUI's session
-        # screen as the `f` keybinding -- it sends an `{"action":"fir"}`
-        # command over the control socket which the session's command
-        # handler translates into the same `request_fir(None)` call.
-        # The desktop window stays a pure viewer; all keys forward.
-        # Ctrl→Cmd: substitute Super for the Control modifier-key
-        # events so when iss tells the Mac "Control_L is down" it
-        # actually says "Super_L is down" → macOS treats it as Cmd.
-        if ctrl_as_cmd:
-            if key == glfw.KEY_LEFT_CONTROL:
-                session.input.key_event(action != glfw.RELEASE, _KEYSYM_SUPER_L)
-                return
-            if key == glfw.KEY_RIGHT_CONTROL:
-                session.input.key_event(action != glfw.RELEASE, _KEYSYM_SUPER_R)
-                return
-        keysym = GLFW_KEY_TO_X11.get(key, 0)
-        if keysym == 0:
-            # Printable key. Normally `on_char` handles these so the
-            # user's keyboard layout (Dvorak / AZERTY / Shift) is
-            # respected. But `on_char` does NOT fire when a modifier
-            # is held (e.g. Ctrl+C, Cmd+V), so we'd drop the letter
-            # and only forward the modifier press — host sees Ctrl
-            # held + Ctrl release, no C in between. Catch the
-            # modifier-held case here and synthesize a keysym for the
-            # raw ASCII letter / digit. X11 keysyms for A–Z and 0–9
-            # are just their ASCII codepoints.
-            held = mods & (glfw.MOD_CONTROL | glfw.MOD_SUPER | glfw.MOD_ALT)
-            if held and glfw.KEY_A <= key <= glfw.KEY_Z:
-                keysym = ord("a") + (key - glfw.KEY_A)
-            elif held and glfw.KEY_0 <= key <= glfw.KEY_9:
-                keysym = ord("0") + (key - glfw.KEY_0)
-            elif held and key == glfw.KEY_SPACE:
-                keysym = ord(" ")
-            else:
-                return
-        session.input.key_event(action != glfw.RELEASE, keysym)
-
-    def on_char(_w, codepoint):
-        session.input.key_event(True, codepoint)
-        session.input.key_event(False, codepoint)
+    # HPG fork: the key callbacks live in keys.py (AltGr characters).
+    window_keys = WindowKeys(session.input.key_event, ctrl_as_cmd=ctrl_as_cmd)
 
     def on_cursor_enter(_w, entered):
         # entered != 0 → pointer entered the content area; 0 → left it.
@@ -717,8 +667,8 @@ def run(
     glfw.set_mouse_button_callback(glfw_window, on_mouse_button)
     glfw.set_scroll_callback(glfw_window, on_scroll)
     glfw.set_cursor_enter_callback(glfw_window, on_cursor_enter)
-    glfw.set_key_callback(glfw_window, on_key)
-    glfw.set_char_callback(glfw_window, on_char)
+    glfw.set_key_callback(glfw_window, window_keys.on_key)
+    glfw.set_char_callback(glfw_window, window_keys.on_char)
 
     # Grab the keyboard at the OS level so Win/Super combos and
     # Alt+Tab go to the remote Mac instead of the local desktop. On by
@@ -745,6 +695,7 @@ def run(
                 kbd_grab.enable()
             else:
                 kbd_grab.disable()
+                window_keys.focus_lost()
 
         glfw.set_window_focus_callback(glfw_window, on_window_focus)
     else:
@@ -836,39 +787,14 @@ def run(
         def on_enter2(_w, entered):
             st.in_win["v"] = bool(entered)
 
-        def on_key2(_w, key, _sc, action, mods):
-            if action not in (glfw.PRESS, glfw.RELEASE, glfw.REPEAT):
-                return
-            if ctrl_as_cmd:
-                if key == glfw.KEY_LEFT_CONTROL:
-                    session.input.key_event(action != glfw.RELEASE, _KEYSYM_SUPER_L)
-                    return
-                if key == glfw.KEY_RIGHT_CONTROL:
-                    session.input.key_event(action != glfw.RELEASE, _KEYSYM_SUPER_R)
-                    return
-            keysym = GLFW_KEY_TO_X11.get(key, 0)
-            if keysym == 0:
-                held = mods & (glfw.MOD_CONTROL | glfw.MOD_SUPER | glfw.MOD_ALT)
-                if held and glfw.KEY_A <= key <= glfw.KEY_Z:
-                    keysym = ord("a") + (key - glfw.KEY_A)
-                elif held and glfw.KEY_0 <= key <= glfw.KEY_9:
-                    keysym = ord("0") + (key - glfw.KEY_0)
-                elif held and key == glfw.KEY_SPACE:
-                    keysym = ord(" ")
-                else:
-                    return
-            session.input.key_event(action != glfw.RELEASE, keysym)
-
-        def on_char2(_w, codepoint):
-            session.input.key_event(True, codepoint)
-            session.input.key_event(False, codepoint)
+        keys2 = WindowKeys(session.input.key_event, ctrl_as_cmd=ctrl_as_cmd)
 
         glfw.set_cursor_pos_callback(gw2, on_pos2)
         glfw.set_mouse_button_callback(gw2, on_btn2)
         glfw.set_scroll_callback(gw2, on_scroll2)
         glfw.set_cursor_enter_callback(gw2, on_enter2)
-        glfw.set_key_callback(gw2, on_key2)
-        glfw.set_char_callback(gw2, on_char2)
+        glfw.set_key_callback(gw2, keys2.on_key)
+        glfw.set_char_callback(gw2, keys2.on_char)
 
         def draw2():
             try:
