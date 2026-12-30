@@ -350,6 +350,7 @@ def _run(
         except Exception as e:  # noqa: BLE001 - view-only has nothing to close
             log.debug("input close: %s", e)
         session.set_audio_callback(None)
+        session.set_clipboard_text_callback(None)
 
     session.set_sign_in_callback(_hush)
     if session.sign_in_held:             # already while connecting
@@ -742,8 +743,21 @@ def _run(
     if ctrl_as_cmd:
         log.info("input: Ctrl→Cmd remap on (set ISS_CTRL_AS_CMD=0 to disable)")
 
+    # HPG fork: --clipboard text (pasteboard.py): every key passes through it.
+    pasteboard = None
+    send_key = session.input.key_event
+    if config.clipboard_sync and not config.view_only:
+        from ...proxy import local_clipboard
+        from .pasteboard import Pasteboard
+        if local_clipboard.available():
+            pasteboard = Pasteboard(session.input.key_event, session.input.cut_text,
+                                    local_clipboard.read_text, local_clipboard.push_text)
+            send_key = pasteboard.key
+            session.set_clipboard_text_callback(pasteboard.from_mac)
+            pasteboard.start()
+
     # HPG fork: the key callbacks live in keys.py (AltGr characters).
-    window_keys = WindowKeys(session.input.key_event, ctrl_as_cmd=ctrl_as_cmd)
+    window_keys = WindowKeys(send_key, ctrl_as_cmd=ctrl_as_cmd)
 
     def on_cursor_enter(_w, entered):
         # entered != 0 → pointer entered the content area; 0 → left it.
@@ -773,13 +787,17 @@ def _run(
         # session's InputController so Win+C/V/etc. reach the Mac.
         kbd_grab = make_grab(
             glfw_window,
-            key_sender=lambda is_down, ks: session.input.key_event(is_down, ks),
+            key_sender=send_key,
         )
         # Initial enable if window already focused at startup.
         if glfw.get_window_attrib(glfw_window, glfw.FOCUSED):
             kbd_grab.enable()
+            if pasteboard is not None:
+                pasteboard.focus(True)
 
         def on_window_focus(_w, focused):
+            if pasteboard is not None:
+                pasteboard.focus(bool(focused))
             if focused:
                 kbd_grab.enable()
             else:
@@ -876,7 +894,7 @@ def _run(
         def on_enter2(_w, entered):
             st.in_win["v"] = bool(entered)
 
-        keys2 = WindowKeys(session.input.key_event, ctrl_as_cmd=ctrl_as_cmd)
+        keys2 = WindowKeys(send_key, ctrl_as_cmd=ctrl_as_cmd)
 
         glfw.set_cursor_pos_callback(gw2, on_pos2)
         glfw.set_mouse_button_callback(gw2, on_btn2)
@@ -1333,7 +1351,7 @@ def _run(
 
     # HPG fork: why the loop ended, and the process exit code that says so.
     end_reason, end_code = "time limit", 0
-    shown_silent = 0
+    shown = (0, "")
     while time.monotonic() < deadline:
         if _launcher_closed.is_set():
             end_reason, end_code = "launcher closed", 0
@@ -1373,9 +1391,11 @@ def _run(
 
         # HPG fork: a frozen picture must not pass for a still screen.
         silent = _silent_seconds(session.media_silent_s)
-        if silent != shown_silent:
-            shown_silent = silent
-            glfw.set_window_title(glfw_window, _silent_title(window_title, silent))
+        note = pasteboard.note() if pasteboard is not None else ""
+        if (silent, note) != shown:
+            shown = (silent, note)
+            glfw.set_window_title(glfw_window, f"{title} \u2014 {note}" if note and not silent
+                                  else _silent_title(window_title, silent))
 
         # Detect canvas changes from 0x451 handler.
         new_cw, new_ch = session.canvas_dims
@@ -1516,6 +1536,8 @@ def _run(
             pass
     if kbd_grab is not None:
         kbd_grab.disable()
+    if pasteboard is not None:
+        pasteboard.close()
     if audio_sink is not None:
         audio_sink.stop()
     session.close()

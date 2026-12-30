@@ -419,6 +419,11 @@ helping a person in their own session, and IT working in a separate session.
   click connects again. As on the page, this costs a second short login while
   connecting. Launchers get `ended` with exit code 1 and the reason "somebody
   signed in at the Mac" or "somebody signed in or out at the Mac".
+- `--clipboard text` works in the native viewer too, by the page's rules and
+  off by default: this computer's text goes over only when paste is pressed in
+  the window, the Mac's text comes back only if it was copied during the
+  session. With it on, Ctrl+A/C/V/X/Z are Command, as in the page; without it
+  they stay Control and only the Windows key is Command.
 - When the native viewer ends by itself or can't start, a small window says
   why and offers "Connect again" (a new process, password by stdin). Not under
   a launcher (`--events`): it gets the `ended` event, now also for a failure

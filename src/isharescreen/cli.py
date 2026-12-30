@@ -161,9 +161,9 @@ def _make_parser() -> argparse.ArgumentParser:
     )
     g.add_argument(
         "--clipboard", choices=("off", "text"), default="off",
-        help="browser: swap clipboard text between the Mac and the controlling "
-        "viewer's browser (paste into the viewer sends it, copying on the Mac "
-        "brings it back); never for view-only (default off)",
+        help="swap clipboard text between the Mac and the controlling viewer's "
+        "computer (paste into the viewer sends it, copying on the Mac brings it "
+        "back); never for view-only (default off)",
     )
     g.add_argument(
         "--reconnect-after-logout", action="store_true",
@@ -658,7 +658,8 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
         events = EventSink(args.events, name)
         title = f"{name} \u2014 view only" if config.view_only else name
         # HPG fork: always on here; the page's launcher passes the option.
-        config = dataclasses.replace(config, stop_on_sign_in=not config.alt_session)
+        config = dataclasses.replace(config, stop_on_sign_in=not config.alt_session,
+                                     clipboard_sync=args.clipboard == "text")
         session = None
         if args.ask_password:
             from isharescreen.frontend.desktop.password import connect_with_prompt
