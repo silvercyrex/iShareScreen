@@ -829,10 +829,6 @@ class WebTransportBridge:
         idle_timeout_s: float = 0.0,
         exit_after_session: bool = False,
         source_url: str = "",
-        app: bool = False,
-        app_browser: str = "",
-        password_from_page: bool = False,
-        mac_name: str = "",
         exit_on_stdin_close: bool = False,
         clipboard: bool = False,
         reconnect_after_logout: bool = False,
@@ -857,14 +853,6 @@ class WebTransportBridge:
         self._idle_timeout_s = max(0.0, idle_timeout_s)
         self._exit_after_session = exit_after_session
         self.source_url = source_url
-        # HPG fork: --app opens its own window; with no password given, the
-        # page asks for it (3 tries: each wrong one is a failed login).
-        self._app = app
-        self._app_browser = app_browser
-        self._app_window = None
-        self._password_from_page = password_from_page
-        self._pw_tries_left = 3
-        self._mac_name = mac_name or config.host
         self._exit_on_stdin_close = exit_on_stdin_close
         # HPG fork: --reconnect-after-logout: when the Mac drops the
         # connection (a sign-out does that), come back by itself to its
@@ -1143,12 +1131,6 @@ class WebTransportBridge:
                 args=(sys.stdin, lambda: self.stop("launcher closed")),
                 name="stdin-watch", daemon=True,
             ).start()
-        if self._app and isinstance(self._admission, TokenVerifier):
-            from .app import open_app_window
-            url = f"http://{self._bind}:{self._port}/#token={self._admission.token}"
-            self._app_window = await asyncio.get_running_loop().run_in_executor(
-                None, open_app_window, url, self._app_browser,
-                lambda: self.stop("window closed"))
         await self._stop_event.wait()
 
     async def _start_http_bootstrap(self, hosts: list) -> None:
@@ -1221,14 +1203,6 @@ class WebTransportBridge:
             self._end_reason = self._end_reason or "interrupted"
         finally:
             self._teardown_session()
-            if self._app_window is not None:
-                # Window closed, page left, or the launcher/user stopped iss:
-                # close it now. Otherwise (the Mac side ended) the page shows
-                # why; close it when the user does (at most 10 minutes later).
-                gone = self._end_reason in (
-                    "window closed", "viewer left", "terminated", "interrupted",
-                    "launcher closed")
-                self._app_window.finish(wait_s=0 if gone else 600)
         if self._exit_code:
             import sys as _sys
             print(f"iss bridge: {self._end_reason}", file=_sys.stderr)
@@ -1383,10 +1357,7 @@ class WebTransportBridge:
         with self._viewers_lock:
             self.viewers.append(viewer)
             if self._session is None and not self._session_starting:
-                if self._needs_password():
-                    self._ask_password(viewer)
-                else:
-                    self._start_session()
+                self._start_session()
             elif self._session is not None:
                 # Late joiner: resend the geometry/codec config, and FIR all
                 # tiles so a fresh keyframe (with SPS/PPS prepended in
@@ -1477,31 +1448,6 @@ class WebTransportBridge:
             target=self._start_session_thread,
             name="wt-session-start", daemon=True,
         ).start()
-
-    # HPG fork: Mac password typed in the page (--app without --password-stdin).
-    def _needs_password(self) -> bool:
-        return self._password_from_page and not self._config.password
-
-    def _ask_password(self, viewer, error: str = "") -> None:
-        viewer.send_control({"type": "need_password", "user": self._config.username,
-                             "name": self._mac_name, "error": error,
-                             "tries_left": self._pw_tries_left})
-
-    def _take_password(self, value) -> None:
-        if not isinstance(value, str) or not value or len(value) > 256:
-            return
-        with self._viewers_lock:
-            if self._session is not None or self._session_starting \
-                    or not self._needs_password():
-                return
-            self._config = dataclasses.replace(self._config, password=value)
-            self._start_session()
-
-    def _password_refused(self, reason: str) -> None:
-        """On the loop: the Mac refused the typed password; ask again."""
-        self._config = dataclasses.replace(self._config, password="")
-        for v in list(self.viewers):
-            self._ask_password(v, error=reason)
 
     def _start_session_thread(self, auto: bool = False) -> None:
         """Off-loop: do the slow SRP+RFB+burst dance, then install
@@ -1631,12 +1577,6 @@ class WebTransportBridge:
                     log.error("automatic reconnect: login refused; no more tries")
                     self._loop.call_soon_threadsafe(self._auto_cancel)
                 log.error("Mac login failed: %s", e)
-                if self._password_from_page:
-                    self._pw_tries_left -= 1
-                    if self._pw_tries_left > 0 and self._loop is not None:
-                        self._loop.call_soon_threadsafe(
-                            self._password_refused, "wrong user name or password")
-                        return
                 self.stop(f"Mac login failed: {e}", exit_code=2)
                 return
             if auto:
@@ -2002,10 +1942,6 @@ class WebTransportBridge:
             self._authenticate(viewer, msg)
             return
         kind = msg.get("type")
-        if kind == "mac_password":
-            # Allowed for view-only viewers too: it's the Mac login, not input.
-            self._take_password(msg.get("password"))
-            return
         if kind == "log":
             # Browser diagnostics, now over the authenticated stream (was an
             # open POST /log). One bounded line, at debug unless an error.

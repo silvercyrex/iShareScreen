@@ -186,16 +186,7 @@ helping a person in their own session, and IT working in a separate session.
 - Every 10 s the log has "frame timing": time from a frame's first packet
   to its hand-off to the viewers, and from there into the QUIC stream.
 
-**Local viewer app in a browser window (`--app`, `--mac-relay`)**
-- Superseded for the installed app by the native viewer above; kept.
-- `--app` serves the page on 127.0.0.1 with a free port and a one-time
-  token and opens it in a window of its own (Edge on Windows, else
-  Chrome/Chromium, with a throw-away profile; `--app-browser` to choose).
-  iss exits when that window closes. If the Mac session ends first, the
-  window shows why and closes when the user closes it (at most 10 minutes).
-- Without `--password-stdin` the page asks for the Mac password; it goes
-  only to iss over that connection. Three tries (each wrong one is a
-  failed login on the Mac), then exit code 2.
+**Through a local relay (`--mac-relay`)**
 - `--mac-relay HOST:PORT` reaches the Mac through a local relay: TCP
   HOST:PORT for its TCP 5900 (iss opens several connections), UDP
   HOST:PORT and PORT+1 for its UDP 5900/5901. iss binds its UDP sockets
@@ -204,11 +195,10 @@ helping a person in their own session, and IT working in a separate session.
   must receive the Mac's media on UDP 5900/5901 of the address its TCP
   connection comes from.
 - `--exit-on-stdin-close`: a launcher keeps iss's stdin open as a pipe and
-  closes it to end the session (Windows has no SIGTERM). A stop by the
-  launcher (stdin closed or SIGTERM) or Ctrl+C closes the app window at once.
-- Tested on Linux (Chromium 156) through a stand-in relay with that
-  contract: password form, wrong password, video, window close, cleanup.
-  Windows not tested yet.
+  closes it to end the session (Windows has no SIGTERM).
+- Removed: `--app` / `--app-browser` (the page in a browser window of its
+  own, with the Mac password typed in the page). The native viewer below
+  replaced it.
 
 **Native viewer for the installed app**
 - The installed HPG Mac viewer app runs iss's native window
