@@ -173,3 +173,14 @@ def test_every_end_tells_the_embedding_page_why():
     assert len(re.findall(r'cause: (?:"link_lost"|"not_valid"|m\.exit_code)', PAGE)) == 4
     assert PAGE.count("window.parent.postMessage({type: \"iss-ended\", cause, text}, origin)") == 1
     assert 'setStatus("The Fast viewer could not start' not in PAGE
+
+
+@pytest.mark.parametrize("errors", ["strict", "surrogateescape"])
+def test_a_password_with_bad_bytes_is_not_quoted(monkeypatch, errors):
+    import io
+    from isharescreen.cli import _build_session_config, _make_parser
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"secret\xff\n"), "utf-8", errors))
+    args = _make_parser().parse_args(["--host", "mac", "-u", "u", "--password-stdin"])
+    with pytest.raises(SystemExit) as e:
+        _build_session_config(args)
+    assert str(e.value) == "--password-stdin: the password is not valid UTF-8"

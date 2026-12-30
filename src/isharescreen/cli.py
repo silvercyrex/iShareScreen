@@ -442,7 +442,12 @@ def _password_from_args(args: argparse.Namespace) -> Optional[str]:
             # password isn't echoed. Piped input (a GUI / script) is unaffected.
             import getpass
             return getpass.getpass("password: ")
-        line = sys.stdin.readline()
+        # HPG fork: Python's own error text would quote the bad character.
+        try:
+            line = sys.stdin.readline()
+            line.encode("utf-8")
+        except UnicodeError:
+            raise SystemExit("--password-stdin: the password is not valid UTF-8") from None
         if not line:
             raise SystemExit("--password-stdin: no input on stdin")
         return line.rstrip("\r\n")
