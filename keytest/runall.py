@@ -21,11 +21,15 @@ def saved():
     except OSError as e: return str(e)
 kept = saved(); had = win.layouts(); say("layouts before:", [hex((x or 0) & 0xffffffff) for x in had])
 try:
-    if not win.u.GetForegroundWindow() and not win.u.GetShellWindow(): say("NO OPEN DESKTOP HERE: nothing tested"); sys.exit(1)
     say("\n==== where @ and EUR are typed, read from Windows")
     for n in win.ALL:
         k = win.load(n); d = {c: win.where(ch, k) for c, ch in win.CHARS.items()}
         say(f"   {n:32}", {c: (v if v is None else {0: "alone", 1: "Shift", 6: "AltGr", 7: "Shift+AltGr"}.get(v[1], v[1])) for c, v in d.items()})
+    if "check" in sys.argv:      # works without a desktop: does everything load here?
+        part("check: programs load", ["-c", "import glfw, wgpu, rendercanvas, tkinter, PIL.ImageGrab; import isharescreen.cli, isharescreen.frontend.desktop.app, isharescreen.frontend.desktop.keys, isharescreen.frontend.desktop.password; tkinter.Tcl(); print('glfw', glfw.get_version_string(), 'tk', tkinter.TkVersion, 'all loaded')"], "new", 60)
+        for v in ("old", "new"): part(f"check: bridge starts ({v})", ["bridgecheck.py", H], v, 40)
+        raise SystemExit(0)
+    if not win.u.GetForegroundWindow() and not win.u.GetShellWindow(): say("NO OPEN DESKTOP HERE: nothing tested"); sys.exit(1)
     part("app, today's code", ["native.py", "old", OUT], "old", 120)
     part("app, with the fix", ["native.py", "new", OUT], "new", 120)
     for how in ("esc", "x", "button"): part("Cancel while connecting: " + how, ["cancel.py", how, OUT], "new", 110)

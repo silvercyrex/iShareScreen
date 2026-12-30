@@ -19,5 +19,5 @@ for name, rev in (("new", "HEAD"), ("old", OLD)):
     d = subprocess.run(["git", "-C", repo, "archive", rev, "src/isharescreen"], check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(d)) as t: t.extractall(os.path.join(kit, "x"), filter="data")
     os.rename(os.path.join(kit, "x", "src"), os.path.join(kit, name)); shutil.rmtree(os.path.join(kit, "x"))
-for f in ("win.py", "native.py", "browser.py", "cancel.py", "runall.py", "fakekeys.py", "t.h264"): shutil.copy(os.path.join(here, f), kit)
+for f in ("win.py", "native.py", "browser.py", "cancel.py", "runall.py", "fakekeys.py", "bridgecheck.py", "t.h264"): shutil.copy(os.path.join(here, f), kit)
 shutil.copy(os.path.join(here, "START.cmd"), out); print("ready:", out)
