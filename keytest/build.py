@@ -4,7 +4,7 @@ Python 3.10+, pip, git and internet:   python3 keytest/build.py OUTFOLDER
 Every download is pinned by SHA-256. The result is one folder: START.cmd + kit."""
 import hashlib, io, os, shutil, subprocess, sys, tarfile, urllib.request
 OLD = "baad7c89e5516ceda8b85f506a34553d243b3bb6"     # the viewer before the AltGr fix; new = this checkout
-PY = ("https://releases.astral.sh/github/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+PY = ("https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
       "7c45c9622400d578709a9b2cddbe8124cc21d382409d9f13406d706d28e31b14")
 here = os.path.dirname(os.path.abspath(__file__)); repo = os.path.dirname(here); out = os.path.abspath(sys.argv[1]); kit = os.path.join(out, "kit")
 if os.path.exists(out): sys.exit(f"{out} exists already")
