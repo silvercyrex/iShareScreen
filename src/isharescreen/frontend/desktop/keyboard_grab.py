@@ -350,6 +350,75 @@ _MODIFIER_VKS = frozenset({
 })
 
 
+# HPG fork: on layouts with AltGr (German, French, Canadian French, ...)
+# Windows sends AltGr as a made-up left Ctrl plus the right Alt. The made-up
+# Ctrl carries this bit in its scan code (0x21D; a real left Ctrl has 0x1D).
+_SCAN_FAKE = 0x200
+
+
+class HookKeys:
+    """What the Win32 hook does with one key: `handle` returns True to eat it
+    (it went to the Mac from here), False to leave it to GLFW, whose char
+    callback gives the character the user's layout makes of it.
+
+    AltGr is left to GLFW, its made-up Ctrl included, unless a real Win, Ctrl
+    or left Alt is held. Its release goes the way its press went."""
+
+    def __init__(self, send) -> None:
+        self._send_raw = send
+        self.mods_held: set = set()   # VK codes of the real modifiers held
+        self._altgr_eaten: dict = {}  # VK -> was the press eaten
+
+    def _send(self, is_down: bool, vk: int) -> None:
+        ks = _vk_to_keysym(vk)
+        if not ks:
+            return
+        try:
+            self._send_raw(is_down, ks)
+        except Exception as e:
+            log.debug("kbd-grab send failed: %s", e)
+
+    def handle(self, vk: int, scan: int, is_down: bool) -> bool:
+        # The made-up Ctrl never goes to the Mac. With a real modifier held
+        # the right Alt is eaten below, so eat this one with it.
+        if vk == _VK_LCONTROL and scan & _SCAN_FAKE:
+            return self._way(vk, is_down)
+        if vk == _VK_RMENU:
+            eat = self._way(vk, is_down)
+            if eat:
+                self._send(is_down, vk)
+            return eat
+        # Modifier key: always take it, remember it, deliver it.
+        if vk in _MODIFIER_VKS:
+            if is_down:
+                self.mods_held.add(vk)
+            else:
+                self.mods_held.discard(vk)
+            self._send(is_down, vk)
+            return True
+        # Another key with a tracked modifier held: deliver it, and eat it
+        # even when unknown, so Windows doesn't fire its own shortcut. Bare
+        # keys, and keys with only Shift or AltGr, are GLFW's.
+        if self.mods_held:
+            self._send(is_down, vk)
+            return True
+        return False
+
+    def _way(self, vk: int, is_down: bool) -> bool:
+        if is_down:
+            return self._altgr_eaten.setdefault(vk, bool(self.mods_held))
+        return self._altgr_eaten.pop(vk, bool(self.mods_held))
+
+    def release_all(self) -> None:
+        """Release what the Mac thinks is held; no key-up will reach us."""
+        for vk in list(self.mods_held):
+            self._send(False, vk)
+        if self._altgr_eaten.get(_VK_RMENU):
+            self._send(False, _VK_RMENU)
+        self.mods_held.clear()
+        self._altgr_eaten.clear()
+
+
 class _Win32Grab:
     """LL keyboard hook that delivers events to iss directly while iss
     has focus, bypassing GLFW for any key held with a modifier (or any
@@ -367,7 +436,7 @@ class _Win32Grab:
 
         if not callable(key_sender):
             raise TypeError("key_sender must be callable (is_down, keysym)")
-        self._send = key_sender
+        self._keys = HookKeys(key_sender)
 
         self._u32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -403,9 +472,6 @@ class _Win32Grab:
 
         self._hook: Optional[int] = None
         self._cb_ref = None  # keep callback alive
-        # Our own modifier bitmap. Maintained from the LL hook events
-        # since GetAsyncKeyState won't reflect keys we suppress.
-        self._mods_held: set = set()  # set of VK codes currently held
         atexit.register(self._safety_release)
 
     def enable(self) -> bool:
@@ -414,8 +480,7 @@ class _Win32Grab:
         u32 = self._u32
         KBDLL = self._KBDLL
         our_hwnd = self._our_hwnd
-        send = self._send
-        mods_held = self._mods_held
+        keys = self._keys
 
         @self._HOOKPROC
         def _proc(nCode: int, wParam: int, lParam: int) -> int:
@@ -425,43 +490,9 @@ class _Win32Grab:
                 return u32.CallNextHookEx(None, nCode, wParam, lParam)
 
             kbd = ctypes.cast(lParam, ctypes.POINTER(KBDLL)).contents
-            vk = kbd.vkCode
             is_down = wParam in (_WM_KEYDOWN, _WM_SYSKEYDOWN)
-
-            # Modifier key — always intercept, update bitmap, deliver.
-            if vk in _MODIFIER_VKS:
-                if is_down:
-                    mods_held.add(vk)
-                else:
-                    mods_held.discard(vk)
-                ks = _vk_to_keysym(vk)
-                if ks:
-                    try:
-                        send(is_down, ks)
-                    except Exception as e:
-                        log.debug("kbd-grab modifier send failed: %s", e)
+            if keys.handle(kbd.vkCode, kbd.scanCode, is_down):
                 return 1
-
-            # Non-modifier key WITH a tracked modifier held (Win,
-            # Ctrl, left-Alt) → intercept, deliver to iss directly.
-            # Catches Win+C, Alt+F4, Copilot Win+C, etc. — keys the
-            # OS would otherwise grab.
-            #
-            # Bare keys, and keys with only Shift / AltGr held, are
-            # NOT intercepted: GLFW handles them via on_char which
-            # delivers the layout-correct character codepoint.
-            if mods_held:
-                ks = _vk_to_keysym(vk)
-                if ks:
-                    try:
-                        send(is_down, ks)
-                    except Exception as e:
-                        log.debug("kbd-grab combo send failed: %s", e)
-                # Whether or not we recognised the keysym, eat this
-                # event so the OS doesn't fire its own combo.
-                return 1
-
-            # Bare character key — let GLFW handle it normally.
             return u32.CallNextHookEx(None, nCode, wParam, lParam)
 
         # Reuse one callback for this grab's lifetime. Unhooking does not
@@ -488,16 +519,7 @@ class _Win32Grab:
             return
         self._u32.UnhookWindowsHookEx(self._hook)
         self._hook = None
-        # Release any modifier we believe is held but won't get a key-up
-        # for (because we're tearing down before the user lets go).
-        for vk in list(self._mods_held):
-            ks = _vk_to_keysym(vk)
-            if ks:
-                try:
-                    self._send(False, ks)
-                except Exception:
-                    pass
-        self._mods_held.clear()
+        self._keys.release_all()
         log.info("keyboard grab released (Win32)")
 
     def _safety_release(self) -> None:

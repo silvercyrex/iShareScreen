@@ -108,6 +108,19 @@ helping a person in their own session, and IT working in a separate session.
   modifier still held; an Option latched on the key bar stays until its
   button releases it.
 
+**Characters typed with AltGr (Windows viewers, 2026-12-30)**
+- On layouts with AltGr (German, French, Canadian French, ...) Windows sends
+  AltGr as a made-up left Ctrl plus the right Alt. Both reached the Mac: the
+  desktop app sent Control+Option+Q for an "@", the page sent the "@" with
+  Control held. Now only the character goes out. On layouts without AltGr
+  (US) the right Alt stays Option.
+- In the page a left Ctrl pressed alone therefore goes out up to 50 ms
+  later; the next key or click sends it at once. A key's release now names
+  the character it went down as, also when Shift or AltGr was let go first.
+- Characters beyond Latin-1 (€, œ, ł, typographic quotes) never arrived, on
+  any viewer: the Mac takes them only as X11's Unicode keysyms. Checked on
+  macOS 27.3.1, also at its sign-in window.
+
 **Session start and busy screens**
 - The bridge no longer decodes the Mac's whole opening burst before showing
   anything: it never uses that decode (the browser decodes), and on
@@ -425,10 +438,6 @@ date. `src/isharescreen/frontend/wt/hpg.py` is new.
   picture on managed Macs avoids it.
 - The viewer's status bar shows "frozen" whenever the Mac's screen is still
   (upstream behaviour): a still screen is not a fault.
-- AltGr characters (e.g. @ or € on European layouts) in the Windows desktop
-  app with the keyboard grab on: Windows sends AltGr as a fake left Ctrl
-  plus right Alt, the grab passes the Ctrl to the Mac, and the character
-  arrives with Ctrl (and now Option) held. Not tested on such a layout.
 
 ## Running it for a launcher (example)
 

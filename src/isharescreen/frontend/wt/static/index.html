@@ -1405,6 +1405,11 @@ async function main() {
       send({type: "key", down: true, keysym: CMD_KS});
       asCmd.set(code, ks);
     }
+    if (!asCmd.has(code) && !isModifierKeysym(ks)) {
+      const was = charDown.get(code);
+      if (was !== undefined && was !== ks) send({type: "key", down: false, keysym: was});
+      charDown.set(code, ks);
+    }
     send({type: "key", down: true, keysym: ks});
     latch.realKeyDown(ks);
   }
@@ -1412,8 +1417,20 @@ async function main() {
   // HPG fork: nor any modifier still down (Alt+Tab away leaves Alt, now the
   // Mac's Option, down: the page never sees its keyup).
   const modsDown = new Set();
+  // HPG fork: which character each key went down as. With AltGr or Shift let
+  // go first, the key's release names another character ("q" for "@").
+  const charDown = new Map();
+  const altGr = makeAltGr(() => {
+    modsDown.add(CTRL_KS);
+    send({type: "key", down: true, keysym: CTRL_KS});
+  });
+  for (const t of ["pointerdown", "mousedown", "wheel"])
+    document.addEventListener(t, () => altGr.flush(), {capture: true, passive: true});
   window.addEventListener("blur", () => {
     pendingPasteKs = 0;
+    altGr.clear();
+    for (const ks of charDown.values()) send({type: "key", down: false, keysym: ks});
+    charDown.clear();
     const keep = latch.latched();      // the key bar's latch owns those
     for (const ks of modsDown) {
       if (keep.includes(ks)) continue;
@@ -1451,6 +1468,7 @@ async function main() {
   document.addEventListener("keydown", (e) => {
     if (pwBox.contains(e.target)) return;   // HPG fork: typing the Mac password
     if (e.metaKey && e.key === "w") return;  // let the user close the tab
+    if (IS_WINDOWS_VIEWER && altGr.keydown(e)) { e.preventDefault(); return; }
     if (isPasteKey(e) && !e.repeat) {
       // Leave the default alone: it fires the paste event, which sends the
       // text and then this V. If no paste event comes, the keyup sends it.
@@ -1468,6 +1486,7 @@ async function main() {
   document.addEventListener("keyup", (e) => {
     if (pwBox.contains(e.target)) return;
     e.preventDefault();
+    if (IS_WINDOWS_VIEWER && altGr.keyup(e)) return;
     releasePendingPaste();   // HPG fork: no paste event came; send the V now
     const held = asCmd.get(e.code);
     if (held !== undefined) {
@@ -1480,7 +1499,8 @@ async function main() {
       if (e.ctrlKey) send({type: "key", down: true, keysym: CTRL_KS});
       return;
     }
-    const ks = keysymFromEvent(e);
+    const ks = charDown.get(e.code) || keysymFromEvent(e);
+    charDown.delete(e.code);
     if (ks) {
       modsDown.delete(ks);
       // A modifier the key bar holds stays down until its button releases
@@ -2038,10 +2058,63 @@ function makeKeyLatch(sendKey, onChange) {
 }
 // KEYLATCH-END
 
+// ALTGR-BEGIN (HPG fork)
+// On keyboards with AltGr (German, French, Canadian French...) Windows sends
+// it as a made-up left Ctrl directly followed by the right Alt. That Ctrl
+// must not reach the Mac, or "@" and "€" arrive with Control held. So a left
+// Ctrl waits until the next key or click, at most ALTGR_MS, before it is sent.
+const ALTGR_MS = 50;
+function makeAltGr(sendCtrlDown) {
+  let waitingSince = null, timer = 0, held = false;
+  function flush() {
+    if (waitingSince === null) return;
+    clearTimeout(timer);
+    waitingSince = null;
+    sendCtrlDown();
+  }
+  return {
+    flush,
+    // Both return true when the event is dealt with here.
+    keydown(e) {
+      if (e.code === "ControlLeft") {
+        if (held || waitingSince !== null) return true;
+        if (e.repeat) return false;
+        waitingSince = e.timeStamp;
+        timer = setTimeout(flush, ALTGR_MS);
+        return true;
+      }
+      if (e.code === "AltRight" && waitingSince !== null
+          && e.timeStamp - waitingSince < ALTGR_MS) {
+        clearTimeout(timer);
+        waitingSince = null;
+        held = true;
+        return true;
+      }
+      if (e.code === "AltRight" && held) return true;
+      flush();
+      return false;
+    },
+    keyup(e) {
+      if (held && e.code === "ControlLeft") return true;
+      if (held && e.code === "AltRight") { held = false; return true; }
+      flush();
+      return false;
+    },
+    clear() { clearTimeout(timer); waitingSince = null; held = false; },
+  };
+}
+// ALTGR-END
+
+const IS_WINDOWS_VIEWER = /Win/i.test(navigator.platform);
 const IS_MAC_VIEWER = /Mac|iPhone|iPad/i.test(navigator.platform);
 function keysymFromEvent(e) {
   const k = e.key;
-  if (k.length === 1) return k.charCodeAt(0);
+  // HPG fork: characters beyond Latin-1 (€, œ, ł, typographic quotes) go out
+  // as X11's Unicode keysyms; the Mac ignores the bare code point.
+  if ([...k].length === 1) {
+    const c = k.codePointAt(0);
+    return c > 0xff ? 0x01000000 | c : c;
+  }
   const M = {
     Enter: 0xff0d, Tab: 0xff09, Backspace: 0xff08, Escape: 0xff1b,
     ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54,
