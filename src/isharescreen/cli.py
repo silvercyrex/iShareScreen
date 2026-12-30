@@ -175,9 +175,10 @@ def _make_parser() -> argparse.ArgumentParser:
     )
     g.add_argument(
         "--stop-on-sign-in", action="store_true",
-        help="browser: when somebody signs in at the Mac or it is switched to "
-        "another user, stop the picture and offer Reconnect (always "
-        "on with --reconnect-after-logout; not with --alt-session; default off)",
+        help="when somebody signs in at the Mac or it is switched to "
+        "another user, stop the picture and offer to connect again (browser: "
+        "default off, always on with --reconnect-after-logout; desktop: always "
+        "on; not with --alt-session)",
     )
     g.add_argument(
         "--ask-password", action="store_true",
@@ -656,8 +657,10 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
         name = args.connection_name or args.host or config.host
         events = EventSink(args.events, name)
         title = f"{name} \u2014 view only" if config.view_only else name
+        # HPG fork: always on here; the page's launcher passes the option.
+        config = dataclasses.replace(config, stop_on_sign_in=not config.alt_session)
         session = None
-        if args.ask_password and not config.password:
+        if args.ask_password:
             from isharescreen.frontend.desktop.password import connect_with_prompt
             from isharescreen.proxy.session import Session as _Session
             connected = {}
@@ -668,12 +671,21 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
                 s.connect()
                 connected["config"] = cfg
                 return s
-            session, code, reason = connect_with_prompt(config.username, name, _connect)
+            session, code, reason = connect_with_prompt(
+                config.username, name, _connect, password=config.password,
+                offer_again=not args.events)
             if session is None:
                 events.emit("ended", reason=reason, exit_code=code)
                 return code
             config = connected["config"]
-        return run_desktop(config, title=title, auto_quit_secs=args.auto_quit_secs,
+        # HPG fork: "Connect again", except under a launcher or the connect
+        # form, which start the viewer themselves.
+        again = None
+        if not (args.events or args.exit_on_stdin_close or args.control_socket):
+            from isharescreen.frontend.desktop.ended import run_again
+            argv = list(getattr(args, "raw_argv", None) or [])
+            again = lambda: run_again(argv, config.password)  # noqa: E731
+        return run_desktop(config, title=title, again=again, auto_quit_secs=args.auto_quit_secs,
                            display=display_idx, display_all=display_all,
                            session=session, events=events,
                            exit_on_stdin_close=args.exit_on_stdin_close)
@@ -764,6 +776,7 @@ def _read_ticket_key(path: str) -> bytes:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = _make_parser().parse_args(argv)
+    args.raw_argv = list(sys.argv[1:] if argv is None else argv)
     _setup_logging(args)
     if args.list_decoders:
         from .proxy.media import registry

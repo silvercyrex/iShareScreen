@@ -23,7 +23,7 @@ from rendercanvas.glfw import RenderCanvas
 
 from ...proxy.protocol.negotiation import AdvertiseDims
 from ...proxy.protocol.rfb import MIN_DISPLAY_H, MIN_DISPLAY_W
-from ...proxy.session import Session, SessionConfig
+from ...proxy.session import SIGN_IN_OR_OUT, Session, SessionConfig
 from ...util.plain import plain_reason
 from .audio_sink import make_audio_sink
 from .gpu import Renderer
@@ -207,20 +207,59 @@ def _silent_title(title: str, silent: int) -> str:
     return f"{title} \u2014 no answer from the Mac for {silent} s" if silent else title
 
 
-def _tell(title: str, text: str) -> None:
-    """A message box that stays until it is read (Windows only: there the
-    viewer has no terminal). Never raises."""
-    if not text or sys.platform != "win32":
-        return
+def _sign_in_reason(why: str) -> str:
+    return ("somebody signed in or out at the Mac" if why in SIGN_IN_OR_OUT
+            else "somebody signed in at the Mac")
+
+
+def _finish(title: str, reason: str, code: int, events, again, text: str = "") -> None:
+    """HPG fork: say why the viewer ended, to the launcher or else to the
+    person, and leave. `again` (None: not offered) starts the viewer once more
+    and returns its exit code."""
+    if events is not None:
+        events.emit("ended", reason=reason, exit_code=code)
+    log.info("viewer ended: %s", reason)
+    if code and not getattr(events, "enabled", False):
+        from .ended import ask_again
+        text = text or plain_reason(reason) or f"The viewer stopped: {reason}"
+        if ask_again(title, text, again is not None) and again is not None:
+            code = again()
+    # Bypass Python's interpreter shutdown: it can hang in wgpu's clean-up.
+    # Sockets, sound and keyboard are released by now; the rest is the
+    # kernel's.
+    logging.shutdown()
+    os._exit(code)
+
+
+def run(config: SessionConfig, *, title: str = "iShareScreen", events=None,
+        again=None, **options: object) -> int:
+    """Open the window (see `_run`); a failure on the way is said in plain
+    words instead of a window that never comes."""
+    opened: list = []
     try:
-        import ctypes
-        # MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST
-        ctypes.windll.user32.MessageBoxW(None, text, title, 0x30 | 0x10000 | 0x40000)
-    except Exception as e:  # noqa: BLE001 - already closing
-        log.debug("message box failed: %s", e)
+        return _run(config, title=title, events=events, again=again,
+                    opened=opened, **options)
+    except Exception as e:  # noqa: BLE001 - reported
+        from ...proxy.protocol.auth import AuthError
+        log.error("viewer failed: %s", e, exc_info=log.isEnabledFor(logging.DEBUG))
+        for s in opened:
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001
+                log.debug("close after a failure failed", exc_info=True)
+        if isinstance(e, AuthError):
+            # Not offered again: that would be one more wrong try on the Mac.
+            _finish(title, f"Mac login failed: {e}", 2, events, None)
+        elif opened:
+            _finish(title, f"window failed: {e}", 1, events, again,
+                    "The Mac answered, but its picture can't be shown on this "
+                    "computer. Its graphics driver may be the cause.")
+        else:
+            _finish(title, str(e), 1, events, again)
+        return 1
 
 
-def run(
+def _run(
     config: SessionConfig,
     *,
     title: str = "iShareScreen",
@@ -230,6 +269,8 @@ def run(
     session: "Optional[Session]" = None,
     events=None,
     exit_on_stdin_close: bool = False,
+    again=None,
+    opened: "Optional[list]" = None,
     **_unused: object,
 ) -> int:
     """Open the window streaming `config`. Blocks until close (or
@@ -298,6 +339,23 @@ def run(
     if session is None:
         session = Session(config)
         session.connect()
+    if opened is not None:
+        opened.append(session)
+    # HPG fork: somebody signing in at the Mac never agreed to be watched, so
+    # nothing more is shown or sent (stop_on_sign_in; the page does the same).
+    # The window hides at once and only a click connects again.
+    def _hush(_why: str) -> None:
+        try:
+            session.input.close()
+        except Exception as e:  # noqa: BLE001 - view-only has nothing to close
+            log.debug("input close: %s", e)
+        session.set_audio_callback(None)
+
+    session.set_sign_in_callback(_hush)
+    if session.sign_in_held:             # already while connecting
+        why = _sign_in_reason(session.sign_in_why)
+        session.close()
+        _finish(title, why, 1, events, again)
     if events is not None:
         events.emit("mac_connected", host=config.host, user=config.username,
                     view_only=config.view_only)
@@ -404,7 +462,11 @@ def run(
     adv = config.advertise
     win_w = (adv.width if adv else 0) or scaled_w or canvas_w
     win_h = (adv.height if adv else 0) or scaled_h or canvas_h
-    window = RenderCanvas(title=title, size=(win_w, win_h), max_fps=120)
+    # HPG fork: no sound device is said once, in the title.
+    window_title = title
+    if config.audio and audio_sink is None:
+        window_title = f"{title} \u2014 no sound: this computer has no sound output"
+    window = RenderCanvas(title=window_title, size=(win_w, win_h), max_fps=120)
     glfw_window = window._window  # for raw glfw input callbacks only
     # Lock the window to the content's aspect ratio so the stream always fills
     # it edge-to-edge with no letterbox side-bars (restores pre-merge behavior;
@@ -1271,7 +1333,7 @@ def run(
 
     # HPG fork: why the loop ended, and the process exit code that says so.
     end_reason, end_code = "time limit", 0
-    shown_silent, window_title = 0, title
+    shown_silent = 0
     while time.monotonic() < deadline:
         if _launcher_closed.is_set():
             end_reason, end_code = "launcher closed", 0
@@ -1301,6 +1363,9 @@ def run(
 
         if _dynamic[0]:
             _poll_resize()
+        if session.sign_in_held:
+            end_reason, end_code = _sign_in_reason(session.sign_in_why), 1
+            break
         if not session.is_connected:
             log.error("connection lost — closing viewer")
             end_reason, end_code = "connection to the Mac lost", 1
@@ -1383,6 +1448,8 @@ def run(
             secondaries[:] = _alive
 
         session.wait_for_fresh_tile(timeout=_FRESH_TILE_WAIT_S)
+        if session.sign_in_held:
+            continue                     # draw nothing more; ends above
 
         # Drain fresh decoded frames + upload.
         any_fresh = False
@@ -1435,6 +1502,13 @@ def run(
             _cursor_dirty["v"] = False
 
     log.info("desktop frontend closing")
+    # HPG fork: off the screen first, closing can take a moment.
+    for w in [glfw_window] + [sv.glfw_window for sv in secondaries]:
+        try:
+            glfw.hide_window(w)
+        except Exception as e:  # noqa: BLE001
+            log.debug("hide window: %s", e)
+    glfw.poll_events()
     for sv in secondaries:
         try:
             sv.window.close()
@@ -1453,18 +1527,8 @@ def run(
         window.close()
     except Exception as e:
         log.debug("window.close() failed: %s", e)
-    # Fail-safe: bypass Python's interpreter-shutdown phase. We've
-    # already released the network sockets, audio device, and X11
-    # grab; anything left to clean up belongs to the kernel and gets
-    # reclaimed by the process exit. Avoids the rare wgpu-__del__
-    # deadlock at scope unwind that leaves the process hung.
-    if events is not None:
-        events.emit("ended", reason=end_reason, exit_code=end_code)
-    log.info("viewer ended: %s", end_reason)
-    # HPG fork: without a launcher to say why, the window just vanished.
-    if end_code and not getattr(events, "enabled", False):
-        _tell(title, plain_reason(end_reason))
-    os._exit(end_code)
+    _finish(title, end_reason, end_code, events, again)
+    return end_code
 
 
 __all__ = ["run"]

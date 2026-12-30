@@ -46,11 +46,16 @@ def connect_with_prompt(
     name: str,
     connect: Callable[[str], object],
     max_tries: int = MAX_TRIES,
+    password: str = "",
+    offer_again: bool = False,
 ) -> "tuple[Optional[object], int, str]":
-    """Ask for the password and run `connect(password)` (which returns a
+    """With `password` the login starts at once ("Connect again"). With
+    `offer_again` a failure that isn't the password's can be tried again.
+
+    Ask for the password and run `connect(password)` (which returns a
     connected session or raises). Returns (session or None, exit code, reason).
     Without a usable GUI toolkit it returns (None, 1, reason)."""
-    result = _prompt(user, name, connect, max_tries)
+    result = _prompt(user, name, connect, max_tries, password, offer_again)
     # The window's callbacks refer to themselves and to the Tk root, so the
     # Tk objects are only freed by the garbage collector, and Tcl aborts the
     # process if that happens on another thread ("Tcl_AsyncDelete: async
@@ -60,7 +65,7 @@ def connect_with_prompt(
     return result
 
 
-def _prompt(user, name, connect, max_tries):
+def _prompt(user, name, connect, max_tries, given="", offer_again=False):
     try:
         import tkinter as tk
     except ImportError:
@@ -74,7 +79,7 @@ def _prompt(user, name, connect, max_tries):
     # can't be interrupted (it ends at its own timeout), so the window closes
     # at once and a session it still brings back is closed, never used.
     state = {"session": None, "code": 0, "reason": "cancelled", "tries": max_tries,
-             "busy": False, "result": None, "abandoned": False}
+             "busy": False, "result": None, "abandoned": False, "password": ""}
     lock = threading.Lock()
     root.title("HPG Mac viewer")
     root.resizable(False, False)
@@ -142,7 +147,11 @@ def _prompt(user, name, connect, max_tries):
         # Not something a new password fixes: show it, then only Close.
         state["code"], state["reason"] = code, text
         msg.config(text=text if code == 2 else plain_reason(value) or text)
-        ok_btn.pack_forget()
+        if offer_again and code == 1:
+            ok_btn.config(text="Connect again", width=14, state="normal",
+                          command=lambda: login(state["password"]))
+        else:
+            ok_btn.pack_forget()
         cancel_btn.config(text="Close", command=root.destroy)
 
     def submit(_event=None) -> None:
@@ -152,7 +161,14 @@ def _prompt(user, name, connect, max_tries):
         if not password:
             return
         entry.delete(0, "end")
+        login(password)
+
+    def login(password: str) -> None:
+        if state["busy"]:
+            return
+        state["password"] = password
         state["busy"] = True
+        cancel_btn.config(text="Cancel", command=cancel)
         entry.config(state="disabled")
         ok_btn.config(state="disabled")
         msg.config(text=f"Connecting to {name}…", fg="#444444")
@@ -173,6 +189,8 @@ def _prompt(user, name, connect, max_tries):
     root.bind("<Escape>", cancel)
     root.protocol("WM_DELETE_WINDOW", cancel)
     entry.focus_set()
+    if given:
+        root.after(0, lambda: login(given))
     root.update_idletasks()
     w, h = root.winfo_reqwidth(), root.winfo_reqheight()
     root.geometry(f"+{(root.winfo_screenwidth() - w) // 2}+{(root.winfo_screenheight() - h) // 3}")

@@ -413,8 +413,17 @@ helping a person in their own session, and IT working in a separate session.
   comes after a click on the speaker, when a text copied on the Mac is too
   long, when the picture takes over 30 s, and when a viewer only watches
   because somebody else has control.
-- The native Windows viewer shows a message box when the connection or the
-  graphics driver is lost (not under a launcher with `--events`).
+- The native viewer stops when somebody signs in at the Mac or it is switched
+  to another user, like the page with `--stop-on-sign-in`, but always (not
+  with `--alt-session`). The window hides, nothing more is sent, and only a
+  click connects again. As on the page, this costs a second short login while
+  connecting. Launchers get `ended` with exit code 1 and the reason "somebody
+  signed in at the Mac" or "somebody signed in or out at the Mac".
+- When the native viewer ends by itself or can't start, a small window says
+  why and offers "Connect again" (a new process, password by stdin). Not under
+  a launcher (`--events`): it gets the `ended` event, now also for a failure
+  before the window is up. A refused login is never tried again without the
+  password being typed. No sound output on the computer: said in the title.
 - The connect form's browser choice works again: it waited for a log line
   this fork had reworded.
 - An embedded viewer tells its page once when it is over and won't come back

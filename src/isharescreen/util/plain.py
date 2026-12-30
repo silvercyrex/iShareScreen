@@ -34,6 +34,10 @@ _SENTENCES = (
     ("timed out", "The Mac stopped answering while connecting."),
     ("no usable decoder", "This computer can't show the Mac's picture."),
     ("connection to the mac lost", "The connection to the Mac was lost."),
+    ("signed in or out at the mac",
+     "Somebody signed in or out at this Mac, so the picture was stopped."),
+    ("signed in at the mac",
+     "Somebody signed in at this Mac, so the picture was stopped."),
     ("graphics device lost", "This computer's graphics driver restarted. "
                              "Connect again."),
     ("the mac closed the screen sharing connection",
