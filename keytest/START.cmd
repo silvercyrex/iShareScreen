@@ -7,11 +7,5 @@ set PYTHONUTF8=1
 set PYTHONDONTWRITEBYTECODE=1
 set PYTHONPATH=%~dp0kit;%~dp0kit\lib
 kit\py\python.exe -s kit\runall.py
-ping -n 4 127.0.0.1 >nul
-rd /s /q "%~dp0kit"
-set MSG=removed: the kit folder with Python, the test code, its browser profiles and temporary files. Left: START.cmd and result.
-if exist "%~dp0kit" set MSG=NOT fully removed, please delete by hand: the kit folder
-echo %MSG%
-echo %MSG%>>"%~dp0result\result.txt"
-echo DONE
+echo DONE. Next: VIEWER.cmd, see SHEET.txt.
 pause

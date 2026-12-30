@@ -11,9 +11,11 @@ Only for this branch, not meant to be merged.
    loads there; no window, no keys.
 2. At the PC's own desktop, double-click `START.cmd` and leave keyboard and
    mouse alone until it says DONE (about 5 to 10 minutes).
-3. The answer is the folder `result`.
+3. `VIEWER.cmd` starts the Windows client (hpg/plain-errors) against the lab Mac
+   for three checks by hand; `SHEET.txt` is the page for the person.
+4. `REMOVE.cmd` deletes the `kit` folder. The answer is the folder `result`.
 
-No administrator, nothing installed, no Mac contacted (a stand-in on
+No administrator, nothing installed. START contacts no Mac (a stand-in on
 127.0.0.1, ports 4473, 4474, 15900). Keys are only pressed while a test window
 is in front. Extra keyboard layouts are loaded for the running session only and
-unloaded at the end. The `kit` folder deletes itself.
+unloaded at the end.

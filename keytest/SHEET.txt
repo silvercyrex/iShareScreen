@@ -1,0 +1,33 @@
+WINTEST1: about 15 minutes
+
+A. START.cmd (5 to 10 minutes, on its own)
+   Double-click it, then leave keyboard and mouse alone until it says DONE.
+
+B. VIEWER.cmd (5 minutes, by hand)
+   It shows the lab Mac. Password of the test account rstest: from Monitoring.
+   One try only. If it is refused, stop and tell Monitoring.
+
+   1. Picture and mouse
+      Move a window on the Mac by its title bar. Does it follow without
+      jumping? Open TextEdit and type a line. Does every letter arrive?
+      [ ] yes   [ ] no: ______________________________________
+
+   2. Sound
+      On the Mac: System Settings > Sound, click one of the alert sounds.
+      Do you hear it on this PC?
+      [ ] yes   [ ] no   What does the window's title say? ______
+
+   3. A broken connection
+      Pull the network cable, or switch Wi-Fi off, for 30 seconds.
+      Does the window's title say "no answer from the Mac"? [ ] yes [ ] no
+      Plug it in again. If the picture does not come back by itself, a
+      small window should offer "Connect again". What does it say?
+      _______________________________________  Then click it.
+      Is the picture back?
+      [ ] by itself   [ ] after "Connect again"   [ ] no: _______
+
+   Then close the viewer window.
+
+C. REMOVE.cmd
+   Removes the programs. The folder "result" stays: it holds what the tests
+   saw, never what you typed. It goes to the viewer session.
