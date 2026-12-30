@@ -396,6 +396,30 @@ helping a person in their own session, and IT working in a separate session.
 - While nothing is forwarded for over 10 s, the log says where video stops
   ("video stall …": UDP packets in, decrypt ok/failed, drops by reason).
 
+**Plain words when something fails (2026-12-30)**
+- The page and the password window say why in one sentence (login refused,
+  the Mac doesn't answer, Screen Sharing is off, login fine but no picture,
+  ...) instead of "The session has ended." or iss's own text. The log, the
+  `ended` event's reasons and the exit codes stay as they were, except the
+  password window's reason after three refused logins, which now has the new
+  sentence. Texts: `util/plain.py`.
+- The bridge closes a viewer's link 0.5 s after its last message (and exits
+  0.6 s later than before). Closed at once, 1 page in 12 never got it and
+  said "The connection was lost".
+- A frozen picture no longer passes for a still screen: with neither video
+  nor the Mac's own reports for 6 s the page says "No answer from the Mac for
+  N s. This picture may be old." and the native window says it in its title.
+- The page says so when the browser can't decode the picture, when no sound
+  comes after a click on the speaker, when a text copied on the Mac is too
+  long, when the picture takes over 30 s, and when a viewer only watches
+  because somebody else has control.
+- The native Windows viewer shows a message box when the connection or the
+  graphics driver is lost (not under a launcher with `--events`).
+- The connect form's browser choice works again: it waited for a log line
+  this fork had reworded.
+- Log: "browser decoder error" once per new error, not every second; new line
+  "input not sent to the Mac (KIND): ERROR" (first one a warning).
+
 **Settings (environment)**
 - `ISS_UDP_RCVBUF` (bytes, default 8 MB), `ISS_WT_MAX_BEHIND_MS` (500),
   `ISS_WT_RESUME_BEHIND_MS` (150), `ISS_WT_KEYFRAME_RETRY_MS` (1500),

@@ -648,14 +648,18 @@ async function main() {
   // releaseStatus(), or for good (`final`: the session is over).
   let held = null;
   let decoded = 0;
-  function holdStatus(msg, klass, {detail, picture, ms, final} = {}) {
+  // `slow`: what to say instead when the picture takes longer than SLOW_MS.
+  const SLOW_MS = 30000;
+  function holdStatus(msg, klass, {detail, picture, ms, final, slow} = {}) {
     if (held && held.final) return;
-    held = {msg, klass, final, from: picture ? decoded : null,
+    held = {msg, klass, final, slow, since: performance.now(),
+            from: picture ? decoded : null,
             until: ms ? performance.now() + ms : null};
     setStatus(msg, klass, detail);
   }
   function releaseStatus() { if (held && !held.final) held = null; }
-  holdStatus("Connecting to the Mac…", "", {picture: true});
+  const STILL_WAITING = "Still waiting for the Mac's picture. The Mac may be asleep or slow to answer.";
+  holdStatus("Connecting to the Mac…", "", {picture: true, slow: STILL_WAITING});
 
   // --- decoder setup ---------------------------------------------------
   let firstFrame = true;
@@ -731,6 +735,16 @@ async function main() {
     }
   }
 
+  // HPG fork: this browser can't decode the stream (or no longer can). The
+  // rebuild goes on behind it; the first good frame ends the message.
+  const DECODE_FAILS_MAX = 5;
+  let failsSinceFrame = 0;
+  function noteDecodeFail() {
+    if (++failsSinceFrame !== DECODE_FAILS_MAX) return;
+    holdStatus("This browser can't show the Mac's picture. Try Chrome or Edge, or choose Screen Sharing.",
+               "err", {picture: true, detail: `decoder: ${lastDecoderError}`});
+  }
+
   function buildDecoder() {
     const dec = new VideoDecoder({
       output: (frame) => {
@@ -742,12 +756,14 @@ async function main() {
         pendingFrames[tid] = frame;
         if (!rafScheduled) { rafScheduled = true; requestAnimationFrame(drawPending); }
         decoded++;
+        failsSinceFrame = 0;
         if (PROF) window.__prof.decoded++;
       },
       error: (e) => {
         lastDecoderError = e.message || String(e);
         decodeErrCount++;
         decoderErrored = true;
+        noteDecodeFail();
         if (decodeErrCount <= 5) srvLog("error", `decode error #${decodeErrCount}: ${lastDecoderError} — resetting`);
         // Backoff: a persistently bad stream would otherwise spin
         // error→reset→keyframe→error and spam the host with FIRs. Rate-limit
@@ -909,6 +925,8 @@ async function main() {
       videoTs += 16666;
     } catch (e) {
       routeFifo.pop(); dropped++;
+      lastDecoderError = e.message || String(e);
+      noteDecodeFail();
       if (dropped <= 3) srvLog("error", `decode submit failed: ${e.message || e}`);
     }
   }
@@ -1013,7 +1031,7 @@ async function main() {
   reconnectBtn.addEventListener("click", (e) => {
     e.preventDefault();
     reconnectBtn.style.display = "none";
-    holdStatus("Connecting to the Mac again…", "", {picture: true});
+    holdStatus("Connecting to the Mac again…", "", {picture: true, slow: STILL_WAITING});
     send({type: "reconnect"});
   });
   await inputWriter.write(enc.encode(JSON.stringify(boot.auth) + "\n"));
@@ -1037,7 +1055,9 @@ async function main() {
         if (m.type === "server_stats") serverStats = m;
         else if (m.type === "auth_ok") {
           readOnly = !!m.read_only;
-          document.getElementById("ro-badge").style.display = readOnly ? "" : "none";
+          const badge = document.getElementById("ro-badge");
+          badge.style.display = readOnly ? "" : "none";
+          badge.textContent = m.busy ? "View only: somebody else has control" : "View only";
           setKeybarEnabled(!readOnly);
           setSourceUrl(m.source_url);
           clipOn = !!m.clipboard && !readOnly;
@@ -1049,7 +1069,7 @@ async function main() {
           blankScreen();
           pwBox.style.display = "none";
           reconnectBtn.style.display = "none";
-          holdStatus("The session has ended.", "err",
+          holdStatus(m.text || "The session has ended.", "err",
                      {detail: `session ended: ${m.reason || ""}`, final: true});
         } else if (m.type === "need_password") {
           showPasswordBox(m);
@@ -1082,6 +1102,10 @@ async function main() {
           reconnectBtn.style.display = "none";
           holdStatus("The Mac is back. Waiting for the picture…", "",
                      {picture: true, ms: 20000});
+        } else if (m.type === "clipboard_too_long" && clipOn) {
+          macClipText = null;            // an older copy must not pass for it
+          clipBtn.style.display = "none";
+          if (!held) holdStatus("The text copied on the Mac is too long to bring here.", "err", {ms: 6000});
         } else if (m.type === "clipboard" && clipOn && typeof m.text === "string") {
           macClipText = m.text;
           copyMacClip();
@@ -1140,7 +1164,7 @@ async function main() {
     if (!v) return;
     pwBox.style.display = "none";
     send({type: "mac_password", password: v});
-    holdStatus("Signing in to the Mac…", "", {picture: true});
+    holdStatus("Signing in to the Mac…", "", {picture: true, slow: STILL_WAITING});
   });
 
   function setKeybarEnabled(on) {
@@ -1522,6 +1546,7 @@ async function main() {
   let frames = 0, bytesReceived = 0;
   let lastDecoded = 0, lastFrames = 0, lastBytes = 0, lastT = performance.now();
   let lastSkipped = 0, slowUntil = 0;
+  const MAC_SILENT_S = 6;       // the Mac reports about once a second
   // Server-side stats (loss%, stuck-time, encoder, decoder) arrive as
   // "server_stats" lines on the input stream (HPG fork; was GET /stats).
   setInterval(() => {
@@ -1552,6 +1577,8 @@ async function main() {
     const catchingUp = !!serverStats.resyncing;
     if (held && ((held.from !== null && decoded > held.from)
                  || (held.until !== null && now > held.until))) releaseStatus();
+    if (held && held.slow && now - held.since > SLOW_MS) { held.msg = held.slow; held.slow = null; }
+    const macSilent = serverStats.mac_silent_s || 0;
     // HPG fork: staff see a plain word; the numbers stay in the hover title
     // for IT. "Slow" = real loss, or frames skipped for this viewer in the
     // last tick (held 5 s so it doesn't flicker).
@@ -1569,6 +1596,8 @@ async function main() {
       + ` · ${serverStats.decoder || "?"}/${serverStats.encoder || "?"}`;
     if (held) {
       if (!held.final) setStatus(held.msg, held.klass, detail);
+    } else if (macSilent >= MAC_SILENT_S) {
+      setStatus(`No answer from the Mac for ${macSilent.toFixed(0)} s. This picture may be old.`, "err", detail);
     } else {
       setStatus(catchingUp ? "Catching up…"
                 : now < slowUntil ? "Connected, slow connection" : "Connected",
@@ -1749,11 +1778,24 @@ async function main() {
   // changes, etc. — without that separation the icon flickers
   // spontaneously. We re-assert intent in the interval below.
   let audioIntent = false;  // false = muted, true = playing
+  let noSoundTimer = null;
   const unmuteBtn = document.getElementById("unmute");
   unmuteBtn.addEventListener("click", async () => {
-    if (!audioCtx) await ensureAudio();
-    if (!audioCtx) return;
+    if (!audioCtx) await ensureAudio().catch(() => {});
+    // HPG fork: no sound must not look like sound.
+    if (audioPipelineState === "failed" || !audioCtx) {
+      if (!held) holdStatus("This browser can't play the Mac's sound.", "err", {ms: 6000});
+      return;
+    }
     audioIntent = !audioIntent;
+    clearTimeout(noSoundTimer);
+    if (audioIntent) {
+      const before = audioPackets;
+      noSoundTimer = setTimeout(() => {
+        if (audioPackets === before && !held)
+          holdStatus("No sound is coming from this Mac.", "", {ms: 6000});
+      }, 4000);
+    }
     try {
       if (audioIntent) await audioCtx.resume();
       else await audioCtx.suspend();

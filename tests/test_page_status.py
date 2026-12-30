@@ -8,17 +8,20 @@ PAGE = (Path(__file__).resolve().parents[1]
 def test_connected_only_from_the_once_a_second_update():
     # Anywhere else it would show before there is a picture.
     assert 'setStatus("Connected' not in PAGE
-    assert 'holdStatus("Connecting to the Mac…", "", {picture: true});' in PAGE
+    assert 'holdStatus("Connecting to the Mac…", "", {picture: true, slow: STILL_WAITING});' in PAGE
 
 
 def test_end_messages_are_final():
-    for text in ("The session has ended.",
-                 "The connection was lost. Close this session and connect again.",
+    for text in ("The connection was lost. Close this session and connect again.",
                  "This viewer link isn't valid any more. Open the session again."):
         parts = PAGE.split(f'holdStatus("{text}"')[1:]
         assert parts, text
         for rest in parts:
             assert "final: true" in rest[:160], text
+
+
+def test_the_end_of_the_session_is_final_too():
+    assert "final: true" in PAGE.split('holdStatus(m.text || "The session has ended."')[1][:160]
 
 
 def test_a_broken_link_ends_like_a_closed_one():

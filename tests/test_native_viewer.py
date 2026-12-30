@@ -49,8 +49,9 @@ def test_ask_password_and_view_only_reach_the_config(monkeypatch):
 
 def test_password_prompt_sorts_errors():
     from isharescreen.frontend.desktop.password import _classify
+    from isharescreen.util.plain import LOGIN_REFUSED
     from isharescreen.proxy.protocol.auth import AuthError
-    assert _classify(AuthError("result=1")) == ("Wrong user name or password.", 2, True)
+    assert _classify(AuthError("result=1")) == (LOGIN_REFUSED, 2, True)
     text, code, retry = _classify(RuntimeError(
         "session-select: the Mac did not offer a separate session; nothing was shared"))
     assert code == 3 and not retry and text.startswith("the Mac did not offer")

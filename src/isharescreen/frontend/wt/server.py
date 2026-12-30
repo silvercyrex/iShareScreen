@@ -63,6 +63,7 @@ from ...proxy.session import SIGN_IN_OR_OUT, Session, SessionConfig
 from ...proxy.media.avc_nalu import au_is_keyframe, au_has_sps
 from ...proxy.media.avc import _patch_avc_sps_dpb, _sps_signal_no_reorder
 from ...proxy.media.video_diag import sps_summary
+from ...util.plain import plain_reason
 from .audio import OpusEncoder
 from .capsule import CapsuleType, H3Capsule, H3CapsuleDecoder
 from .cert import write_cert, trust_cert_in_keychain, is_cert_trusted
@@ -239,6 +240,7 @@ _FORCE_KEYFRAME_ON_JOIN = True
 
 # HPG fork: admission limits.
 _AUTH_TIMEOUT_S = 5.0          # a viewer must send its ticket within this
+_GOODBYE_S = 0.5              # HPG fork: from the last message to closing the link
 _MAX_PENDING = 8               # unauthenticated WebTransport sessions at once
 _MAX_SESSION_ATTEMPTS = 3      # Mac session start tries (never on bad login)
 _CLIPBOARD_MAX_CHARS = 256 * 1024   # HPG fork: clipboard text either way
@@ -265,7 +267,7 @@ class _ViewerSession:
         "admission", "read_only", "joined_t", "close_cb",
         # HPG fork: resync state (see _enter_resync / resync_tick).
         "resync_since", "last_kf_request", "resyncs", "frames_sent",
-        "kf_end_offset",
+        "kf_end_offset", "decode_err_logged",
     )
 
     def __init__(
@@ -329,6 +331,7 @@ class _ViewerSession:
         # HPG fork: 0.0 while in sync; otherwise when this viewer started
         # waiting for a resync keyframe (all deltas are dropped meanwhile).
         self.resync_since = 0.0
+        self.decode_err_logged = 0
         self.last_kf_request = 0.0
         self.resyncs = 0
         self.frames_sent = 0
@@ -1150,6 +1153,7 @@ class WebTransportBridge:
                 None, open_app_window, url, self._app_browser,
                 lambda: self.stop("window closed"))
         await self._stop_event.wait()
+        await asyncio.sleep(_GOODBYE_S + 0.1)      # see _end_after_message
 
     async def _start_http_bootstrap(self, hosts: list) -> None:
         """Tiny aiohttp server that delivers the viewer page + cert
@@ -1261,17 +1265,18 @@ class WebTransportBridge:
         except AdmissionError as e:
             log.warning("viewer %d refused: %s", viewer.session_id, e)
             viewer.send_control({"type": "auth_failed", "reason": str(e)})
-            self._end(viewer)
+            self._end_after_message(viewer)
             return
         viewer.admission = adm
         viewer.joined_t = time.monotonic()
         # Rights: view-only if the ticket says so, the bridge is view-only, or
         # someone else already has control (at most one controlling viewer).
         ro = adm.read_only or self._view_only
+        busy = False
         if not ro and self._controller is not None and self._controller in self.viewers:
             log.info("viewer %d asked for control but viewer %d has it; view-only",
                      viewer.session_id, self._controller.session_id)
-            ro = True
+            ro = busy = True
         viewer.read_only = ro
         if not ro:
             self._controller = viewer
@@ -1279,7 +1284,8 @@ class WebTransportBridge:
             self._owner = viewer
         viewer.send_control({"type": "auth_ok", "read_only": ro,
                              "source_url": self.source_url,
-                             "clipboard": self._clipboard and not ro})
+                             "clipboard": self._clipboard and not ro,
+                             **({"busy": True} if busy else {})})
         self._events.emit("viewer_joined", user=adm.user, sid=adm.sid,
                           read_only=ro, viewers=len(self.viewers) + 1)
         self._events.user_connected(adm.user)
@@ -1293,6 +1299,18 @@ class WebTransportBridge:
             viewer.close_cb()          # → protocol → remove_viewer
         else:
             self.remove_viewer(viewer)
+
+    def _end_after_message(self, viewer: _ViewerSession) -> None:
+        """HPG fork: count the viewer as gone now, but close its link a moment
+        later. Closed at once, the browser sometimes dropped the message just
+        sent (1 in 12 in the lab) and the page could only say that the
+        connection was lost."""
+        if self._loop is None or viewer.close_cb is None:
+            self._end(viewer)
+            return
+        viewer.input_callback = lambda *_a, **_k: None     # nothing more from it
+        self._loop.call_later(_GOODBYE_S, viewer.close_cb)
+        self.remove_viewer(viewer)
 
     def stop(self, reason: str, exit_code: int = 0) -> None:
         """End the whole bridge: all viewers, the Mac session, the process."""
@@ -1309,8 +1327,9 @@ class WebTransportBridge:
         self._cancel_linger()
         log.info("bridge stopping: %s", reason)
         for v in list(self._pending) + list(self.viewers):
-            v.send_control({"type": "ended", "reason": reason})
-            self._end(v)
+            v.send_control({"type": "ended", "reason": reason,
+                            "text": plain_reason(reason)})
+            self._end_after_message(v)
         self._pending.clear()
         self._teardown_session()
         self._events.emit("ended", reason=reason, exit_code=exit_code)
@@ -1346,18 +1365,22 @@ class WebTransportBridge:
 
     def _server_stats(self) -> dict:
         sess = self._session
-        decoder, rcv, lost, last_age = "?", 0, 0, -1.0
+        decoder, rcv, lost, last_age, silent = "?", 0, 0, -1.0, 0.0
         if sess is not None:
             try:
                 decoder = sess.hw_accel or "software"
                 rcv, lost = sess.packet_stats
                 last_age = sess.last_publish_age_s
+                silent = float(sess.media_silent_s)
             except Exception as e:
                 log.debug("stats read failed: %s", e)
         return {
             "decoder": decoder,
             "loss_pct": round((lost / rcv * 100.0) if rcv > 0 else 0.0, 2),
             "stuck_s": round(max(0.0, last_age), 1),
+            # HPG fork: a still screen keeps its reports coming, so this
+            # tells "nothing changes" from "the Mac is gone".
+            "mac_silent_s": round(silent, 1),
             "viewers": len(self.viewers),
             "encoder": "passthrough-h264",
         }
@@ -1432,8 +1455,9 @@ class WebTransportBridge:
             self._owner = None
             for v in list(self.viewers):
                 if v.admission is not None and v.admission.is_joiner:
-                    v.send_control({"type": "ended", "reason": "session owner left"})
-                    self._end(v)
+                    v.send_control({"type": "ended", "reason": "session owner left",
+                                    "text": plain_reason("session owner left")})
+                    self._end_after_message(v)
         if remaining == 0 and not self.viewers:
             # Keep the Mac session briefly so a page reload doesn't force a
             # fresh Mac login (and, for an own-session login, re-trigger the
@@ -2127,9 +2151,14 @@ class WebTransportBridge:
                     # the gateway launcher's log filter keeps it).
                     _int_or_zero(msg.get("video_decode_err")),
                 )
+            # HPG fork: once per new error; the page repeats its last one
+            # every second for as long as it is open.
             err = msg.get("decoder_error")
-            if err:
-                log.warning("browser decoder error: %s", err)
+            if err and viewer is not None:
+                n_err = _int_or_zero(msg.get("video_decode_err"))
+                if n_err != viewer.decode_err_logged:
+                    viewer.decode_err_logged = n_err
+                    log.warning("browser decoder error: %s", err)
             # FIR-storm ONLY when the canvas is actually broken (flat/grey = lost
             # references) — not on 0 fps alone. A healthy static frame reads 0 fps
             # and is perfectly fine; storming IDRs there is futile and noisy.
@@ -2231,7 +2260,11 @@ class WebTransportBridge:
             elif kind == "clipboard":
                 self._clipboard_to_mac(msg.get("text"))
         except Exception as e:
-            log.debug("input dispatch error: %s", e)
+            # HPG fork: the first one is a warning, input is being lost.
+            first = not getattr(self, "_input_error_logged", False)
+            self._input_error_logged = True
+            (log.warning if first else log.debug)(
+                "input not sent to the Mac (%s): %s", kind, e)
 
     # HPG fork: clipboard text between the Mac and the controlling viewer.
     # Lengths are logged, never the text.
@@ -2261,10 +2294,19 @@ class WebTransportBridge:
         if len(text) > _CLIPBOARD_MAX_CHARS:
             log.info("clipboard from Mac: %d chars, over the %d limit; not sent",
                      len(text), _CLIPBOARD_MAX_CHARS)
+            if self._loop is not None:
+                self._loop.call_soon_threadsafe(self._clipboard_too_long)
             return
         loop = self._loop
         if loop is not None:
             loop.call_soon_threadsafe(self._queue_clipboard_to_viewer, text)
+
+    def _clipboard_too_long(self) -> None:
+        """HPG fork: say so, or the person pastes their old text here."""
+        self._clip_to_viewer = None
+        v = self._controller
+        if v is not None and v in self.viewers and not v.read_only:
+            v.send_control({"type": "clipboard_too_long"})
 
     def _queue_clipboard_to_viewer(self, text: str) -> None:
         # Coalesce: a Mac rewriting its clipboard in a loop sends the viewer

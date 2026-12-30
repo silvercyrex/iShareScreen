@@ -14,6 +14,8 @@ import logging
 import threading
 from typing import Callable, Optional
 
+from ...util.plain import LOGIN_REFUSED, plain_reason
+
 log = logging.getLogger(__name__)
 
 MAX_TRIES = 3
@@ -23,7 +25,9 @@ def _classify(exc: BaseException) -> "tuple[str, int, bool]":
     """(message for the user, exit code, may the user try again)."""
     from ...proxy.protocol.auth import AuthError
     if isinstance(exc, AuthError):
-        return "Wrong user name or password.", 2, True
+        # The Mac gives one answer for a wrong password and for an account
+        # that isn't allowed to share its screen.
+        return LOGIN_REFUSED, 2, True
     text = str(exc)
     if "session-select" in text:
         return text.split(":", 1)[-1].strip().rstrip(".") + ".", 3, False
@@ -137,7 +141,7 @@ def _prompt(user, name, connect, max_tries):
             return
         # Not something a new password fixes: show it, then only Close.
         state["code"], state["reason"] = code, text
-        msg.config(text=text)
+        msg.config(text=text if code == 2 else plain_reason(value) or text)
         ok_btn.pack_forget()
         cancel_btn.config(text="Close", command=root.destroy)
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import sys
 import threading
 import time
 from typing import Optional
@@ -23,6 +24,7 @@ from rendercanvas.glfw import RenderCanvas
 from ...proxy.protocol.negotiation import AdvertiseDims
 from ...proxy.protocol.rfb import MIN_DISPLAY_H, MIN_DISPLAY_W
 from ...proxy.session import Session, SessionConfig
+from ...util.plain import plain_reason
 from .audio_sink import make_audio_sink
 from .gpu import Renderer
 from .keymap import glfw_button_to_rfb_bit
@@ -191,6 +193,31 @@ def _resolve_hidpi_request(
     req_w = max(_MIN_ADVERTISE_W, _even(int(win_w * fit)))
     req_h = max(_MIN_ADVERTISE_H, _even(int(win_h * fit)))
     return req_w, req_h, scale
+
+
+_MAC_SILENT_S = 6      # HPG fork: the Mac reports about once a second
+
+
+def _silent_seconds(silent_s: float) -> int:
+    """Whole seconds to show, 0 while the Mac answers."""
+    return int(silent_s) if silent_s >= _MAC_SILENT_S else 0
+
+
+def _silent_title(title: str, silent: int) -> str:
+    return f"{title} \u2014 no answer from the Mac for {silent} s" if silent else title
+
+
+def _tell(title: str, text: str) -> None:
+    """A message box that stays until it is read (Windows only: there the
+    viewer has no terminal). Never raises."""
+    if not text or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        # MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x30 | 0x10000 | 0x40000)
+    except Exception as e:  # noqa: BLE001 - already closing
+        log.debug("message box failed: %s", e)
 
 
 def run(
@@ -1244,6 +1271,7 @@ def run(
 
     # HPG fork: why the loop ended, and the process exit code that says so.
     end_reason, end_code = "time limit", 0
+    shown_silent, window_title = 0, title
     while time.monotonic() < deadline:
         if _launcher_closed.is_set():
             end_reason, end_code = "launcher closed", 0
@@ -1278,6 +1306,12 @@ def run(
             end_reason, end_code = "connection to the Mac lost", 1
             break
 
+        # HPG fork: a frozen picture must not pass for a still screen.
+        silent = _silent_seconds(session.media_silent_s)
+        if silent != shown_silent:
+            shown_silent = silent
+            glfw.set_window_title(glfw_window, _silent_title(window_title, silent))
+
         # Detect canvas changes from 0x451 handler.
         new_cw, new_ch = session.canvas_dims
         if (new_cw, new_ch) != (canvas_w, canvas_h) and new_cw and new_ch:
@@ -1297,8 +1331,9 @@ def run(
                     _dynamic[0] = False
                     _view_crop[0] = (_rects[0].x, _rects[0].y, _rects[0].w, _rects[0].h)
                     _mw_views.append({"win": glfw_window, "crop": _view_crop[0]})
+                    window_title = f"{title} — monitor 1"
                     try:
-                        glfw.set_window_title(glfw_window, f"{title} — monitor 1")
+                        glfw.set_window_title(glfw_window, window_title)
                     except Exception:
                         pass
                     for _i in range(1, len(_rects)):
@@ -1426,6 +1461,9 @@ def run(
     if events is not None:
         events.emit("ended", reason=end_reason, exit_code=end_code)
     log.info("viewer ended: %s", end_reason)
+    # HPG fork: without a launcher to say why, the window just vanished.
+    if end_code and not getattr(events, "enabled", False):
+        _tell(title, plain_reason(end_reason))
     os._exit(end_code)
 
 

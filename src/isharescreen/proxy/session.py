@@ -1491,6 +1491,17 @@ class Session:
             return -1.0
         return time.monotonic() - self._last_publish_t
 
+    @property
+    def media_silent_s(self) -> float:
+        """HPG fork: seconds with neither video nor the Mac's own reports.
+        A still screen keeps its reports coming (about one a second), so more
+        than a few seconds means the Mac or the way to it is gone. 0.0 while
+        that can't be told (no report seen yet on this connection)."""
+        if not self._last_host_rtcp_t:
+            return 0.0
+        return max(0.0, time.monotonic() - max(self._last_video_pkt_t,
+                                               self._last_host_rtcp_t))
+
     # ── connect / teardown internals ─────────────────────────────────
 
     def _connect_internal(self) -> None:

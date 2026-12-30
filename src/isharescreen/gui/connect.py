@@ -232,6 +232,14 @@ def _browser_is_safari(ua: str) -> bool:
                    ("chrome", "chromium", "crios", "edg", "fxios", "android", "opr"))
 
 
+def _viewer_url(line: str) -> str:
+    """The viewer page's address in a log line of the browser frontend, or "".
+    HPG fork: it carries the one-time token; the wording is server.py's."""
+    if "open in Chrome/Edge/Firefox: http" not in line:
+        return ""
+    return line[line.index("http"):].strip()
+
+
 def _launch(values: dict) -> None:
     global _PROC, _LAST, _LAUNCH_N
     host = values.get("host", "").strip()
@@ -339,11 +347,10 @@ def _launch(values: dict) -> None:
         for line in proc.stdout:
             line = line.rstrip("\n")
             _emit("log", line)
-            if frontend == "browser" and "open this URL" in line:
-                i = line.find("http")
-                if i != -1:
-                    _VIDEO_URL = line[i:].strip()
-                    _emit("video_url", {"url": _VIDEO_URL})
+            url = _viewer_url(line) if frontend == "browser" else ""
+            if url:
+                _VIDEO_URL = url
+                _emit("video_url", {"url": _VIDEO_URL})
         try:
             proc.wait(timeout=5)
         except Exception:
