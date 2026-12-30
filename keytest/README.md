@@ -1,0 +1,16 @@
+# Keyboard test for a Windows PC
+
+Checks with real key presses what the viewers send for AltGr characters (@, €),
+Alt as Option, and Cancel while connecting; before and after the AltGr fix.
+Only for this branch, not meant to be merged.
+
+1. `python3 keytest/build.py OUTFOLDER` (any computer; downloads are pinned by
+   SHA-256), then copy OUTFOLDER to the PC.
+2. At the PC's own desktop, double-click `START.cmd` and leave keyboard and
+   mouse alone until it says DONE (about 5 to 10 minutes).
+3. The answer is the folder `result`.
+
+No administrator, nothing installed, no Mac contacted (a stand-in on
+127.0.0.1, ports 4473, 4474, 15900). Keys are only pressed while a test window
+is in front. Extra keyboard layouts are loaded for the running session only and
+unloaded at the end. The `kit` folder deletes itself.
