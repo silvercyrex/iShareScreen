@@ -600,14 +600,16 @@ class _ViewerSession:
                 msg = json.loads(line)
             except Exception as e:
                 # HPG fork: length only; a line can carry clipboard text.
-                log.warning("bad input json (%d bytes): %s", len(line), e)
+                log.warning("bad input json (%d bytes): %s", len(line), type(e).__name__)
                 continue
             if not isinstance(msg, dict):
                 continue
             try:
                 self.input_callback(msg, self)
             except Exception as e:
-                log.warning("input callback raised: %s on %s", e, msg.get("type"))
+                # HPG fork: no error text and no type field, both can hold
+                # what the page sent.
+                log.warning("input callback raised: %s", type(e).__name__)
 
 
 class _BridgeProtocol(QuicConnectionProtocol):
@@ -1327,7 +1329,7 @@ class WebTransportBridge:
         self._cancel_linger()
         log.info("bridge stopping: %s", reason)
         for v in list(self._pending) + list(self.viewers):
-            v.send_control({"type": "ended", "reason": reason,
+            v.send_control({"type": "ended", "reason": reason, "exit_code": exit_code,
                             "text": plain_reason(reason)})
             self._end_after_message(v)
         self._pending.clear()
@@ -2264,7 +2266,8 @@ class WebTransportBridge:
             first = not getattr(self, "_input_error_logged", False)
             self._input_error_logged = True
             (log.warning if first else log.debug)(
-                "input not sent to the Mac (%s): %s", kind, e)
+                # Kind and error type only: an error text can quote its input.
+                "input not sent to the Mac (%s): %s", kind, type(e).__name__)
 
     # HPG fork: clipboard text between the Mac and the controlling viewer.
     # Lengths are logged, never the text.

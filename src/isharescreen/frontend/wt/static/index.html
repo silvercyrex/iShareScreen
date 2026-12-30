@@ -232,6 +232,29 @@ const ctx = canvas.getContext("2d", {
   desynchronized: true,  // skip browser compositor where supported
 });
 
+// HPG fork: the embedding page hears once that this viewer is over and won't
+// come back by itself, so it can offer "Connect again" at once:
+//   {type: "iss-ended", cause, text}   (text: the sentence shown in the bar)
+// cause: "ended"         the session is over (Mac gone, closed, idle, ...)
+//        "login_refused" the Mac refused the login; never retry without a click
+//        "link_lost"     the connection to the gateway broke
+//        "not_valid"     the ticket was refused
+//        "could_not_start" / "browser"  the viewer never got going
+// A Mac that closed the connection while the viewer offers Reconnect is not an
+// end and sends nothing.
+let toldParent = false;
+function tellParent(cause, text) {
+  const q = new URLSearchParams(location.search), origin = q.get("parent");
+  if (toldParent || q.get("embed") !== "1" || !origin || window.parent === window) return;
+  toldParent = true;
+  try { window.parent.postMessage({type: "iss-ended", cause, text}, origin); }
+  catch (e) { console.warn(`could not tell the page: ${e.message || e}`); }
+}
+function startFailed(cause, text, detail) {
+  setStatus(text, "err", detail);
+  tellParent(cause, text);
+}
+
 const topbar = document.getElementById("topbar");
 // HPG fork: `msg` is for staff; `detail` (numbers, error text) goes in the
 // hover title for IT, and to the console when it is an error.
@@ -509,13 +532,12 @@ async function main() {
   try {
     boot = await getBoot(params);
   } catch (e) {
-    setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err", `cannot start: ${e.message || e}`);
+    startFailed("could_not_start", "The Fast viewer could not start. Try again or choose Screen Sharing.", `cannot start: ${e.message || e}`);
     return;
   }
   const certHash = boot.certHash;
   if (!certHash || !boot.wtUrl) {
-    setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err",
-              "missing bridge address or certificate hash");
+    startFailed("could_not_start", "The Fast viewer could not start. Try again or choose Screen Sharing.", "missing bridge address or certificate hash");
     return;
   }
   const srcLink = document.getElementById("src-link");
@@ -529,7 +551,7 @@ async function main() {
     // silently absent (it isn't a version issue — Chrome ≥97 is fine
     // when loaded via localhost). Tell the user the actual blocker.
     const insecure = !window.isSecureContext;
-    setStatus("This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "err", insecure
+    startFailed("browser", "This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", insecure
       ? `WebTransport blocked: this page is on ${location.protocol}//${location.host} ` +
         `(non-secure origin). Open via http://localhost:${location.port || 80}, ` +
         `or whitelist this origin in chrome://flags/#unsafely-treat-insecure-origin-as-secure.`
@@ -537,8 +559,7 @@ async function main() {
     return;
   }
   if (!("VideoDecoder" in window)) {
-    setStatus("This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "err",
-              "browser missing WebCodecs — use Chrome 94+/Firefox 130+");
+    startFailed("browser", "This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "browser missing WebCodecs — use Chrome 94+/Firefox 130+");
     return;
   }
 
@@ -580,8 +601,7 @@ async function main() {
   else if (tsp === "perframe" || tsp === "per-frame") singleStream = false;
 
   if (isSafari && !safariTrusted) {
-    setStatus("This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "err",
-      "Safari can't use this tool's self-signed certificate — WebKit doesn't " +
+    startFailed("browser", "This browser can't open the Fast viewer. Use Chrome or Edge, or choose Screen Sharing in the Connect dialog.", "Safari can't use this tool's self-signed certificate — WebKit doesn't " +
       "support serverCertificateHashes. Restart iss with --trust-cert-for-safari " +
       "(one-time keychain prompt), or open this URL in Chrome, Edge, or Firefox.");
     srvLog("error", "Safari without a keychain-trusted cert — refusing to connect");
@@ -633,7 +653,7 @@ async function main() {
       try { wt.close(); } catch (_) {}
       wt = null;
       if (attempt === RETRIES) {
-        setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err", `${msg} — giving up after ${RETRIES} attempts`);
+        startFailed("could_not_start", "The Fast viewer could not start. Try again or choose Screen Sharing.", `${msg} — giving up after ${RETRIES} attempts`);
         return;
       }
       // Backoff: 300ms, 600ms, 1.2s, 2.4s — let the browser/QUIC path settle.
@@ -650,8 +670,9 @@ async function main() {
   let decoded = 0;
   // `slow`: what to say instead when the picture takes longer than SLOW_MS.
   const SLOW_MS = 30000;
-  function holdStatus(msg, klass, {detail, picture, ms, final, slow} = {}) {
+  function holdStatus(msg, klass, {detail, picture, ms, final, slow, cause} = {}) {
     if (held && held.final) return;
+    if (final) tellParent(cause, msg);
     held = {msg, klass, final, slow, since: performance.now(),
             from: picture ? decoded : null,
             until: ms ? performance.now() + ms : null};
@@ -1064,13 +1085,14 @@ async function main() {
         } else if (m.type === "auth_failed") {
           blankScreen();
           holdStatus("This viewer link isn't valid any more. Open the session again.", "err",
-                     {detail: `not allowed: ${m.reason || "refused"}`, final: true});
+                     {detail: `not allowed: ${m.reason || "refused"}`, final: true, cause: "not_valid"});
         } else if (m.type === "ended") {
           blankScreen();
           pwBox.style.display = "none";
           reconnectBtn.style.display = "none";
           holdStatus(m.text || "The session has ended.", "err",
-                     {detail: `session ended: ${m.reason || ""}`, final: true});
+                     {detail: `session ended: ${m.reason || ""}`, final: true,
+                      cause: m.exit_code === 2 ? "login_refused" : "ended"});
         } else if (m.type === "need_password") {
           showPasswordBox(m);
         } else if (m.type === "mac_lost") {
@@ -1971,7 +1993,7 @@ async function main() {
     }
     blankScreen();
     holdStatus("The connection was lost. Close this session and connect again.", "err",
-             {detail: "WT closed", final: true});
+             {detail: "WT closed", final: true, cause: "link_lost"});
     return;
   }
 
@@ -2011,7 +2033,7 @@ async function main() {
   }
   blankScreen();
   holdStatus("The connection was lost. Close this session and connect again.", "err",
-             {detail: "WT closed", final: true});
+             {detail: "WT closed", final: true, cause: "link_lost"});
 }
 
 function readBE64(buf, off) {
@@ -2180,7 +2202,7 @@ window.addEventListener("resize", () => {
   if (canvas.width && canvas.height) fitCanvasToStage(canvas.width, canvas.height);
 });
 
-main().catch(e => { setStatus("The Fast viewer could not start. Try again or choose Screen Sharing.", "err", `fatal: ${e.message || e}`); console.error(e); });
+main().catch(e => { startFailed("could_not_start", "The Fast viewer could not start. Try again or choose Screen Sharing.", `fatal: ${e.message || e}`); console.error(e); });
 </script>
 </body>
 </html>

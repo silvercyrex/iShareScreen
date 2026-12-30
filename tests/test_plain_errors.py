@@ -148,3 +148,28 @@ def test_the_link_closes_only_after_the_last_message():
     b._end_after_message(v)
     assert order == [("close in", True), "counted as gone"]
     v.input_callback({"type": "auth"}, viewer=v)          # ignored by now
+
+
+def test_what_was_typed_never_reaches_the_log(caplog):
+    # int("secret") quotes its input in the error text.
+    class Input:
+        def key_event(self, *a): raise ValueError("secret")
+        cut_text = key_event
+
+    b, v = WebTransportBridge.__new__(WebTransportBridge), _Viewer()
+    b._session = type("S", (), {"input": Input(), "sign_in_held": False})()
+    b._events, b._clipboard = type("E", (), {"user_active": lambda *a: None})(), True
+    caplog.set_level("DEBUG")
+    b.handle_input_event({"type": "key", "keysym": "secret"}, v)
+    b.handle_input_event({"type": "key", "keysym": 97}, v)
+    b.handle_input_event({"type": "clipboard", "text": "secret"}, v)
+    assert "input not sent to the Mac (key): ValueError" in caplog.text
+    assert "secret" not in caplog.text
+
+
+def test_every_end_tells_the_embedding_page_why():
+    # One message per end, to the page's own origin only.
+    assert PAGE.count("final: true") == 4
+    assert len(re.findall(r'cause: (?:"link_lost"|"not_valid"|m\.exit_code)', PAGE)) == 4
+    assert PAGE.count("window.parent.postMessage({type: \"iss-ended\", cause, text}, origin)") == 1
+    assert 'setStatus("The Fast viewer could not start' not in PAGE

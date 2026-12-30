@@ -417,8 +417,15 @@ helping a person in their own session, and IT working in a separate session.
   graphics driver is lost (not under a launcher with `--events`).
 - The connect form's browser choice works again: it waited for a log line
   this fork had reworded.
+- An embedded viewer tells its page once when it is over and won't come back
+  by itself: `{type: "iss-ended", cause, text}` by `postMessage` to the
+  `?parent=` origin; `text` is the sentence in the bar, `cause` one of
+  `ended`, `login_refused`, `link_lost`, `not_valid`, `could_not_start`,
+  `browser`. Nothing is sent while the viewer itself offers Reconnect.
 - Log: "browser decoder error" once per new error, not every second; new line
-  "input not sent to the Mac (KIND): ERROR" (first one a warning).
+  "input not sent to the Mac (KIND): TYPE" (first one a warning). TYPE is only
+  the kind of error ("ValueError"): an error's text can quote what was typed.
+  "input callback raised" and "bad input json" lost their error text too.
 
 **Settings (environment)**
 - `ISS_UDP_RCVBUF` (bytes, default 8 MB), `ISS_WT_MAX_BEHIND_MS` (500),
