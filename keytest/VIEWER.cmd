@@ -11,7 +11,7 @@ set PYTHONUTF8=1
 set PYTHONDONTWRITEBYTECODE=1
 set PYTHONPATH=%~dp0kit\view;%~dp0kit\lib
 echo Leave this window open. The password window comes in a few seconds.
-kit\py\python.exe -s -m isharescreen.cli --frontend desktop --host %MAC% -u %WHO% --auth nonsrp --share-without-asking --ask-password --connection-name "Lab Mac" 2>>result\viewer.log
+kit\py\python.exe -s kit\viewer.py --frontend desktop --host %MAC% -u %WHO% --auth nonsrp --share-without-asking --ask-password --connection-name "Lab Mac" 2>>result\viewer.log
 echo Ended with code %ERRORLEVEL%.
 echo Ended with code %ERRORLEVEL%.>>result\viewer.log
 pause

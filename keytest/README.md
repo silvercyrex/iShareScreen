@@ -12,7 +12,8 @@ Only for this branch, not meant to be merged.
 2. At the PC's own desktop, double-click `START.cmd` and leave keyboard and
    mouse alone until it says DONE (about 5 to 10 minutes).
 3. `VIEWER.cmd` starts the Windows client (hpg/plain-errors) against the lab Mac
-   for three checks by hand; `SHEET.txt` is the page for the person.
+   for three checks by hand (`BREAK.cmd`, `LONGBREAK.cmd`: a made-up network break,
+   inside the viewer only, no administrator); `SHEET.txt` is the page for the person.
 4. `REMOVE.cmd` deletes the `kit` folder. The answer is the folder `result`.
 
 No administrator, nothing installed. START contacts no Mac (a stand-in on

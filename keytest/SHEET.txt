@@ -1,5 +1,8 @@
 WINTEST1: about 15 minutes
 
+Use Remote Desktop as labtest, with sound set to "Play on this computer".
+In the Proxmox console there is no sound, and AltGr may arrive wrong.
+
 A. START.cmd (5 to 10 minutes, on its own)
    Double-click it, then leave keyboard and mouse alone until it says DONE.
 
@@ -14,17 +17,19 @@ B. VIEWER.cmd (5 minutes, by hand)
 
    2. Sound
       On the Mac: System Settings > Sound, click one of the alert sounds.
-      Do you hear it on this PC?
+      Do you hear it on your own computer?
       [ ] yes   [ ] no   What does the window's title say? ______
 
-   3. A broken connection
-      Pull the network cable, or switch Wi-Fi off, for 30 seconds.
-      Does the window's title say "no answer from the Mac"? [ ] yes [ ] no
-      Plug it in again. If the picture does not come back by itself, a
-      small window should offer "Connect again". What does it say?
-      _______________________________________  Then click it.
-      Is the picture back?
-      [ ] by itself   [ ] after "Connect again"   [ ] no: _______
+   3. A broken connection (made up, the real network stays on)
+      Double-click BREAK.cmd (15 seconds) and watch the viewer, no typing.
+      Does its title say "no answer from the Mac"?  [ ] yes  [ ] no
+      Does the picture move again by itself within half a minute?
+      [ ] yes   [ ] no: ______________________________________
+      Then double-click LONGBREAK.cmd (30 seconds). The window goes away and
+      a small one says "The Mac didn't answer for a while".
+      [ ] yes   [ ] it says: _________________________________
+      Wait until the black window says "on" again, then click "Connect
+      again". Is the picture back?  [ ] yes  [ ] no: _________
 
    Then close the viewer window.
 
