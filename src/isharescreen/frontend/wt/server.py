@@ -59,7 +59,7 @@ from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ProtocolNegotiated, QuicEvent
 
 from ...proxy.protocol.rfb import MIN_DISPLAY_H, MIN_DISPLAY_W
-from ...proxy.session import SIGN_IN_OR_OUT, Session, SessionConfig
+from ...proxy.session import MAC_WAS_SILENT, SIGN_IN_OR_OUT, Session, SessionConfig
 from ...proxy.media.avc_nalu import au_is_keyframe, au_has_sps
 from ...proxy.media.avc import _patch_avc_sps_dpb, _sps_signal_no_reorder
 from ...proxy.media.video_diag import sps_summary
@@ -2484,6 +2484,8 @@ class WebTransportBridge:
         self._sign_in_msg = {"type": "mac_lost", "signed_in": True}
         if why in SIGN_IN_OR_OUT:
             self._sign_in_msg["or_out"] = True
+        elif why == MAC_WAS_SILENT:
+            self._sign_in_msg["silent"] = True
         for v in list(self.viewers):
             v.send_control(self._sign_in_msg)
         if not waiting and self._loop is not None:

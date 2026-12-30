@@ -419,6 +419,10 @@ helping a person in their own session, and IT working in a separate session.
   click connects again. As on the page, this costs a second short login while
   connecting. Launchers get `ended` with exit code 1 and the reason "somebody
   signed in at the Mac" or "somebody signed in or out at the Mac".
+- Nothing at all from the Mac for 20 s (a network break) still stops the
+  picture while the sign-in stop is on: who is at the Mac by then is unknown.
+  It said "somebody signed in or out"; now page and window say "The Mac didn't
+  answer for a while". Log and reason: "no answer from the Mac for a while".
 - `--clipboard text` works in the native viewer too, by the page's rules and
   off by default: this computer's text goes over only when paste is pressed in
   the window, the Mac's text comes back only if it was copied during the

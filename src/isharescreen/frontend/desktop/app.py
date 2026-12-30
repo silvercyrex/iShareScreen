@@ -23,7 +23,7 @@ from rendercanvas.glfw import RenderCanvas
 
 from ...proxy.protocol.negotiation import AdvertiseDims
 from ...proxy.protocol.rfb import MIN_DISPLAY_H, MIN_DISPLAY_W
-from ...proxy.session import SIGN_IN_OR_OUT, Session, SessionConfig
+from ...proxy.session import MAC_WAS_SILENT, SIGN_IN_OR_OUT, Session, SessionConfig
 from ...util.plain import plain_reason
 from .audio_sink import make_audio_sink
 from .gpu import Renderer
@@ -208,6 +208,8 @@ def _silent_title(title: str, silent: int) -> str:
 
 
 def _sign_in_reason(why: str) -> str:
+    if why == MAC_WAS_SILENT:
+        return why
     return ("somebody signed in or out at the Mac" if why in SIGN_IN_OR_OUT
             else "somebody signed in at the Mac")
 

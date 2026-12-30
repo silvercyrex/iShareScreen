@@ -184,3 +184,23 @@ def test_a_password_with_bad_bytes_is_not_quoted(monkeypatch, errors):
     with pytest.raises(SystemExit) as e:
         _build_session_config(args)
     assert str(e.value) == "--password-stdin: the password is not valid UTF-8"
+
+
+@pytest.mark.parametrize("control_age, why", [
+    (20.0, "no answer from the Mac for a while"),       # the network was gone
+    (1.0, "the video had stopped"),                     # the Mac still talked
+])
+def test_a_network_break_is_not_called_a_sign_in(control_age, why):
+    s, now = _session(), time.monotonic()
+    s._negotiation, s._sign_in_armed, s._setup_done_t = object(), True, now - 60
+    s._last_video_pkt_t = s._last_host_rtcp_t = now - 20.5
+    s._last_tcp_rx_t = now - control_age
+    s._schedule_post_layout_arm()
+    assert s.sign_in_held and s.sign_in_why == why      # stopped either way
+
+
+def test_page_and_window_say_the_mac_was_silent():
+    from isharescreen.proxy.session import MAC_WAS_SILENT
+    assert plain_reason(MAC_WAS_SILENT).startswith("The Mac didn't answer for a while")
+    assert 'm.silent ? "The Mac didn\'t answer for a while."' in PAGE
+    assert '"silent"' in SERVER

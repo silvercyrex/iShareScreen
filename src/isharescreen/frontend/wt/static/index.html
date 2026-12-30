@@ -1107,7 +1107,8 @@ async function main() {
             ? `The Mac closed the screen, probably because somebody signed out. `
               + `Connecting again (try ${m.try} of ${m.tries})…`
             : m.signed_in
-              ? (m.or_out ? "Somebody signed in or out at this Mac."
+              ? (m.silent ? "The Mac didn't answer for a while."
+                 : m.or_out ? "Somebody signed in or out at this Mac."
                           : "Somebody signed in at this Mac.") + (readOnly ? " The picture was stopped."
                   : " Click Reconnect to see the screen.")
             : m.gave_up

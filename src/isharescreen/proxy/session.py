@@ -128,6 +128,10 @@ SIGN_IN_OR_OUT = frozenset((
     "the Mac said so", "the Mac said so while connecting",
     "the video stopped", "the video had stopped", "the Mac restarted its video",
     "no certain answer who is signed in", "signed out while connecting"))
+# Not a sign of a sign-in: nothing at all came from the Mac for
+# _MEDIA_SILENCE_REOFFER_S (a network break, a Mac asleep). Who is at its
+# screen by now is unknown, so its picture isn't asked for again unasked.
+MAC_WAS_SILENT = "no answer from the Mac for a while"
 # 0x3f2 this soon after connecting still belongs to the connection's setup.
 _SETUP_SETTLE_S = 2.0
 _RESIZE_RESTART_S = 1.5           # HPG fork: see Session._check_resize_restart
@@ -4260,7 +4264,9 @@ class Session:
             # the media silent that may be another user's desktop.
             last = max(self._last_video_pkt_t, self._last_host_rtcp_t)
             if last and time.monotonic() - last >= _SIGN_IN_REOFFER_GUARD_S:
-                self._sign_in_suspected("the video had stopped")
+                control_too = self._last_tcp_rx_t - last < _SIGN_IN_REOFFER_GUARD_S
+                self._sign_in_suspected(MAC_WAS_SILENT if control_too
+                                        else "the video had stopped")
         if self._sign_in_held:
             return
         from .protocol.negotiation import build_0x1c
@@ -5214,8 +5220,11 @@ class Session:
             return
         self._sign_in_why = why
         self._sign_in_held = True
-        log.warning("somebody signed in%s at the Mac's screen (%s); stopping the picture",
-                    " or out" if why in SIGN_IN_OR_OUT else "", why)
+        if why == MAC_WAS_SILENT:
+            log.warning("%s; stopping the picture", why)
+        else:
+            log.warning("somebody signed in%s at the Mac's screen (%s); stopping the picture",
+                        " or out" if why in SIGN_IN_OR_OUT else "", why)
         cb = self._sign_in_callback
         if cb is not None:
             cb(why)
