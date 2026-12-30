@@ -12,6 +12,7 @@ this for non-root EC certs ≤ 14 days old.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import hashlib
 import logging
@@ -109,7 +110,41 @@ def _write_private(path: Path, data: bytes) -> None:
     os.chmod(str(path), 0o600)
 
 
+@contextlib.contextmanager
+def _locked(cache_dir: Path):
+    """HPG fork: one process at a time looks at or renews the shared pair.
+    Without fcntl (Windows) or a lockable folder it goes on unlocked."""
+    f = None
+    try:
+        import fcntl
+        f = open(cache_dir / "wt.lock", "w")
+        fcntl.flock(f, fcntl.LOCK_EX)
+    except (ImportError, OSError) as e:
+        log.debug("certificate folder not locked: %s", e)
+    try:
+        yield
+    finally:
+        if f is not None:
+            f.close()
+
+
 def write_cert(
+    cache_dir: Optional[Path] = None,
+    *, common_name: str = "iss-bridge",
+) -> tuple[Path, Path, str]:
+    """Generate (or reuse) cert + key files on disk. HPG fork: several bridges
+    share the folder; two that started together when the pair was due wrote
+    over each other, so one announced a certificate it didn't have, or
+    certificate and key no longer fitted and no session could start."""
+    if cache_dir is None:
+        return _write_cert(None, common_name=common_name)
+    cache_dir = Path(cache_dir).expanduser()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with _locked(cache_dir):
+        return _write_cert(cache_dir, common_name=common_name)
+
+
+def _write_cert(
     cache_dir: Optional[Path] = None,
     *, common_name: str = "iss-bridge",
 ) -> tuple[Path, Path, str]:
@@ -117,14 +152,15 @@ def write_cert(
     sha256 hex. If `cache_dir` is given and contains a still-valid
     pair, reuse it; otherwise mint fresh."""
     if cache_dir is not None:
-        cache_dir = Path(cache_dir).expanduser()
-        cache_dir.mkdir(parents=True, exist_ok=True)
         cert_p = cache_dir / "wt.crt"
         key_p = cache_dir / "wt.key"
         if cert_p.exists() and key_p.exists():
             try:
                 cert_pem = cert_p.read_bytes()
                 cert = x509.load_pem_x509_certificate(cert_pem)
+                key = serialization.load_pem_private_key(key_p.read_bytes(), None)
+                if key.public_key() != cert.public_key():
+                    raise ValueError("the key doesn't belong to the certificate")
                 if cert.not_valid_after_utc > _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=1):
                     cert_der = cert.public_bytes(serialization.Encoding.DER)
                     sha256_hex = hashlib.sha256(cert_der).hexdigest()

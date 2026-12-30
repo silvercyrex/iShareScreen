@@ -50,6 +50,13 @@ helping a person in their own session, and IT working in a separate session.
   UDP 5900/5901; each process now connects its sockets to its own Mac so
   Linux hands each Mac's packets to the right process. Without it, a second
   session starting on the gateway took the first one's packets.
+  Checked with two stand-in Macs (`tests/test_two_macs.py`): the first
+  session loses nothing when the second hangs, dies, or comes and goes while
+  its Mac keeps streaming.
+- A media socket no longer stops reading for good when a router reports "no
+  route to host" for a moment, starts without packets of another Mac, and
+  bridges that start together agree on the shared certificate (they could
+  write over each other when it was due, about every 13 days).
 
 **Separate session (`--alt-session`)**
 - Reconnecting to a user's existing session works. Upstream sent the
@@ -406,7 +413,8 @@ date. `src/isharescreen/frontend/wt/hpg.py` is new.
 - The SRP server proof (M2) is still not checked; none of HPG's test Macs
   offer SRP, so a check could not be tested.
 - Two sessions to the SAME Mac from one gateway address at the same time
-  are not possible (the Mac always streams to UDP 5900/5901). Different Macs
+  are not possible: the later one gets all the packets, the first freezes until
+  it ends (the Mac always streams to UDP 5900/5901). Different Macs
   at the same time work with `--shared-udp-ports`; tested with one real Mac
   plus a second process holding the ports (only one test Mac exists).
 - An animated lock screen (macOS aerial wallpaper) makes the Mac send about

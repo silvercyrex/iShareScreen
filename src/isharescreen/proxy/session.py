@@ -24,6 +24,7 @@ calls `connect()` again.
 """
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import queue
@@ -93,6 +94,12 @@ log = logging.getLogger(__name__)
 # decoder's gate, run stall watchdog. 500 ms keeps daemon happy without
 # wasting CPU on idle ticks.
 _TX_INTERVAL_S = 0.5
+
+
+# HPG fork: errors of a network that is gone for the moment, not of the socket.
+_NET_DOWN_ERRNOS = frozenset(
+    getattr(errno, n) for n in ("EHOSTUNREACH", "ENETUNREACH", "EHOSTDOWN", "ENETDOWN",
+                                "EPROTO", "ENOPROTOOPT", "EMSGSIZE") if hasattr(errno, n))
 
 
 def _is_rtcp(pkt: bytes) -> bool:
@@ -2864,6 +2871,20 @@ class Session:
     # (process) lets the drain thread empty the kernel buffer quickly
     # while the process thread does the heavier work in parallel.
 
+    def _socket_gone(self, sock, e: OSError) -> bool:
+        """HPG fork: a connected UDP socket reports a router's "no route to
+        host" on the next read. The Mac may be back a moment later, so that
+        must not end the reader (the picture stayed frozen for good)."""
+        if self._stop_evt.is_set() or e.errno not in _NET_DOWN_ERRNOS:
+            return True
+        now = time.monotonic()
+        if now - getattr(self, "_net_down_log_t", -1e9) > 10.0:
+            self._net_down_log_t = now
+            log.warning("media socket: the Mac can't be reached (%s); "
+                        "still listening", e.strerror or e)
+        self._stop_evt.wait(0.05)
+        return False
+
     def _video_drain_loop(self) -> None:
         """Tight inner loop: recvfrom → enqueue. No processing here so
         the kernel UDP buffer empties as fast as the GIL allows. If the
@@ -2901,8 +2922,10 @@ class Session:
                 continue
             except (ConnectionRefusedError, ConnectionResetError):  # Windows: reset
                 continue   # HPG fork: connected socket, ICMP from a punch
-            except OSError:
-                return
+            except OSError as e:
+                if self._socket_gone(sock, e):
+                    return
+                continue
             self._rx_pkts_video += 1
             self._rx_bytes_video += len(pkt)
             if _PROFILE_RX:
@@ -3679,8 +3702,10 @@ class Session:
                 continue
             except (ConnectionRefusedError, ConnectionResetError):  # Windows: reset
                 continue   # HPG fork: connected socket, ICMP from a punch
-            except OSError:
-                return
+            except OSError as e:
+                if self._socket_gone(sock, e):
+                    return
+                continue
             self._rx_pkts_ctrl += 1
             self._rx_bytes_ctrl += len(pkt)
             # Split the rtcp-muxed socket for diagnostics: RFC 5761 — a v2 packet
@@ -5549,6 +5574,16 @@ class Session:
         s.bind((host, port))
         if peer is not None:
             s.connect(peer)
+            # HPG fork: between bind and connect the socket took packets from
+            # any Mac (one whose viewer has just ended may still stream here).
+            # Nothing of our own can be in it yet: the handshake comes later.
+            s.setblocking(False)
+            try:
+                for _ in range(20000):
+                    s.recv(65536)
+            except OSError:
+                pass
+            s.setblocking(True)
         return s
 
     @staticmethod
@@ -5621,7 +5656,10 @@ class Session:
                 if into:
                     return
                 continue
-            except OSError:
+            except OSError as e:
+                if e.errno in _NET_DOWN_ERRNOS:
+                    time.sleep(0.05)
+                    continue
                 return
             into.append(pkt)
         sock.settimeout(_UDP_RECV_TIMEOUT_S)
