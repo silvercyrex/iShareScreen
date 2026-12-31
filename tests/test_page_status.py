@@ -54,3 +54,14 @@ def test_a_decoder_that_gives_nothing_back_is_started_again():
               / "src/isharescreen/frontend/wt/server.py").read_text()
     healthy = server.split('if verdict in ("ok", "NO_FRAMES", "DECODE_LAG")')[0]
     assert 'verdict = "DECODE_STALLED"' in healthy
+
+
+def test_full_screen_catches_the_system_keys_only_when_told_or_outermost():
+    block = PAGE.split("let allKeys = false;")[1].split('document.addEventListener("keydown"')[0]
+    assert "if (window.parent === window)" in block and "navigator.keyboard.lock()" in block
+    assert 'ev.source !== window.parent || ev.origin !== params.get("parent")' in block
+    assert 'ev.data.type === "iss-all-keys") allKeys = ev.data.on === true;' in block
+    assert "allKeys && !IS_MAC_VIEWER" in block            # Alt+Tab stays local otherwise
+    keydown = PAGE.split('document.addEventListener("keydown", (e) => {')[1]
+    assert 'e.metaKey && e.key === "w" && !allKeys' in keydown[:300]
+    assert "altTab = false;" in PAGE.split('window.addEventListener("blur"')[1][:200]

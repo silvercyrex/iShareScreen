@@ -217,7 +217,7 @@
   </select>
   <button id="unmute" title="Toggle audio">🔇</button>
   <button id="clip-switch" type="button" style="display:none"></button>
-  <button id="fs-btn" title="Fullscreen (auto-hides this bar)">⛶</button>
+  <button id="fs-btn" title="Full screen (hides this bar). In Chrome and Edge the Windows key, Alt+Tab and Esc go to the Mac then; hold Esc to leave.">⛶</button>
   <span id="ro-badge" title="You can watch but not control this screen" style="display:none">View only</span>
   <button id="reconnect-btn" style="display:none" title="The Mac closed the screen sharing connection; connect again with the same login">↻ Reconnect</button>
   <button id="clip-btn" style="display:none" title="Copied on the Mac: click to copy that text to this computer's clipboard">📋 Copy Mac text</button>
@@ -1556,6 +1556,7 @@ async function main() {
     document.addEventListener(t, () => altGr.flush(), {capture: true, passive: true});
   window.addEventListener("blur", () => {
     pendingPasteKs = 0;
+    altTab = false;
     altGr.clear();
     for (const ks of charDown.values()) send({type: "key", down: false, keysym: ks});
     charDown.clear();
@@ -1593,10 +1594,43 @@ async function main() {
     releasePendingPaste();
   });
 
+  // HPG fork: in full screen Chrome and Edge can hand over the keys the system
+  // keeps for itself (Windows key, Alt+Tab, Esc, Ctrl+W); holding Esc leaves.
+  // Only the outermost page may ask for it: inside the status page that one
+  // does, and says so with {type: "iss-all-keys", on: true|false}.
+  let allKeys = false;
+  if (window.parent === window) {
+    document.addEventListener("fullscreenchange", async () => {
+      allKeys = false;
+      if (!navigator.keyboard || !navigator.keyboard.lock) return;
+      if (!document.fullscreenElement) { navigator.keyboard.unlock(); return; }
+      try { await navigator.keyboard.lock(); allKeys = !!document.fullscreenElement; }
+      catch (e) { srvLog("info", `keyboard not caught: ${e.name}`); }
+    });
+  } else if (params.get("embed") === "1" && params.get("parent")) {
+    window.addEventListener("message", (ev) => {
+      if (ev.source !== window.parent || ev.origin !== params.get("parent")) return;
+      if (ev.data && ev.data.type === "iss-all-keys") allKeys = ev.data.on === true;
+    });
+  }
+  // Alt+Tab is Cmd+Tab on a Mac (switching programs): Option is let go and
+  // Command held until Alt comes up. Shift goes backwards as usual.
+  let altTab = false;
+  const isAltTab = (e) => allKeys && !IS_MAC_VIEWER && e.code === "Tab"
+    && e.altKey && !e.ctrlKey && !e.metaKey;
+
   document.addEventListener("keydown", (e) => {
     if (pwBox.contains(e.target)) return;   // HPG fork: typing the Mac password
-    if (e.metaKey && e.key === "w") return;  // let the user close the tab
+    if (e.metaKey && e.key === "w" && !allKeys) return;  // let the user close the tab
     if (IS_WINDOWS_VIEWER && altGr.keydown(e)) { e.preventDefault(); return; }
+    if (isAltTab(e) && !altTab) {
+      altTab = true;
+      for (const ks of [0xffe7, 0xffe8]) {
+        if (modsDown.delete(ks)) send({type: "key", down: false, keysym: ks});
+      }
+      modsDown.add(CMD_KS);
+      send({type: "key", down: true, keysym: CMD_KS});
+    }
     if (isPasteKey(e) && !e.repeat) {
       // Leave the default alone: it fires the paste event, which sends the
       // text and then this V. If no paste event comes, the keyup sends it.
@@ -1615,6 +1649,12 @@ async function main() {
     if (pwBox.contains(e.target)) return;
     e.preventDefault();
     if (IS_WINDOWS_VIEWER && altGr.keyup(e)) return;
+    if (altTab && e.key === "Alt") {        // ends the Alt+Tab
+      altTab = false;
+      modsDown.delete(CMD_KS);
+      send({type: "key", down: false, keysym: CMD_KS});
+      return;
+    }
     releasePendingPaste();   // HPG fork: no paste event came; send the V now
     const held = asCmd.get(e.code);
     if (held !== undefined) {

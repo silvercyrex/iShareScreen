@@ -327,6 +327,12 @@ helping a person in their own session, and IT working in a separate session.
   is allowed). Off stops both directions at the bridge, which then doesn't
   even fetch the Mac's text, so nothing copied meanwhile comes over later. It
   starts on and stays as set until the viewer is closed.
+- In full screen, Chrome and Edge give the page the keys the system keeps for
+  itself: the Windows key is Command, Alt+Tab is Command+Tab, Esc and Ctrl+W
+  go to the Mac; holding Esc leaves full screen. Only the outermost page may
+  ask the browser for them (Keyboard Lock API), so an embedding page has to:
+  on `fullscreenchange` it calls `navigator.keyboard.lock()` and sends the
+  frame `{type: "iss-all-keys", on: true}`, or `on: false` when it ends.
 - A picture that stands still after a lost frame comes back by itself. Seen on
   Dec 30, 2026: a frame was lost, then the full picture sent as repair too;
   Chrome's decoder took every later frame and gave none back, without an
