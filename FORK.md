@@ -333,7 +333,11 @@ helping a person in their own session, and IT working in a separate session.
   error, and the bridge counted the old picture as healthy and asked for
   nothing more. Now the page starts its decoder again when frames go in and
   none comes out for 1 s (then 2, 4, 8 s) and says "Catching up…" meanwhile,
-  and a frame lost after a request allows the next request.
+  and a frame lost after a request allows the next request. While it stands
+  still (also after more than 1 s of waiting for a resync) no key, click,
+  wheel or paste goes to the Mac: what is held is let go once, what is pressed
+  meanwhile is dropped, never sent later. A screen that is merely still is not
+  affected.
 - A login the Mac refuses with result 2 is said as "locked for a while" and
   offers no further try: on Dec 30, 2026 three such answers matched "rate
   limiting" in the Mac's own log, one of them for the right password. Result 1

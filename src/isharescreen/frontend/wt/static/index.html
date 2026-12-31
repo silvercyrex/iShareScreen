@@ -780,12 +780,22 @@ async function main() {
       && fedSinceOut >= (outOfThisDecoder ? 3 : 10)
       && performance.now() - fedSinceT > stallWait;
   }
+  let freshAsks = 0, lastAskT = 0;
+  // `fresh`: not the bridge's stored full picture first, it is older than what
+  // is on the screen. Given up after 3 tries: an old picture beats none.
+  function askForPicture() {
+    lastAskT = performance.now();
+    send({type: "keyframe", fresh: ++freshAsks <= 3});
+  }
   setInterval(() => {
+    // The answer can get lost too, and on a screen that has become still no
+    // later frame would make the page ask again.
+    if (stalled && !blanked && awaitingKey && performance.now() - lastAskT > 1500) askForPicture();
     if (!decodeStalled()) return;
     srvLog("error", `decoder gave no picture for ${fedSinceOut} frames; starting it again`);
     stalled = true;
     stallWait = Math.min(8000, stallWait * 2);
-    resetDecoder();
+    resetDecoder(askForPicture);
   }, 250);
 
   function buildDecoder() {
@@ -800,7 +810,7 @@ async function main() {
         if (!rafScheduled) { rafScheduled = true; requestAnimationFrame(drawPending); }
         decoded++;
         failsSinceFrame = 0;
-        fedSinceOut = 0; outOfThisDecoder++; stalled = false;
+        fedSinceOut = 0; outOfThisDecoder++; stalled = false; freshAsks = 0;
         if (outOfThisDecoder > 5) stallWait = 1000;
         if (PROF) window.__prof.decoded++;
       },
@@ -836,7 +846,7 @@ async function main() {
     return dec;
   }
 
-  function resetDecoder() {
+  function resetDecoder(ask) {
     decoderErrored = false;
     try { if (decoder) decoder.close(); } catch (e) {}
     decoder = buildDecoder();
@@ -845,6 +855,7 @@ async function main() {
     pending.clear(); nextSeq = -1; videoTs = 0;
     for (const f of pendingFrames) { if (f) { try { f.close(); } catch (e) {} } }
     pendingFrames.length = 0;
+    if (ask) { lastBacklogKfT = performance.now(); ask(); return; }
     try { send({ type: "keyframe" }); } catch (e) {}
   }
 
@@ -944,7 +955,8 @@ async function main() {
       const now = performance.now();
       if (now - lastBacklogKfT > 1000) {
         lastBacklogKfT = now;
-        try { send({ type: "keyframe" }); } catch (e) {}
+        if (stalled) askForPicture();
+        else try { send({ type: "keyframe" }); } catch (e) {}
       }
       return;
     }
@@ -1175,8 +1187,23 @@ async function main() {
     return [Math.floor(px * intrinsic.w), Math.floor(py * intrinsic.h)];
   }
 
+  // HPG fork: nobody works blind. While the picture is known to stand still
+  // (never on a screen that is merely still), keys and clicks are dropped.
+  const inputPause = makeInputPause((o) => send(o));
+  let resyncSince = 0;
+  setInterval(() => {
+    const now = performance.now();
+    if (!serverStats.resyncing) resyncSince = 0;
+    else if (!resyncSince) resyncSince = now;
+    const stop = stalled || decodeStalled() || (resyncSince && now - resyncSince > 1000);
+    if (!!stop === inputPause.paused()) return;
+    inputPause.set(!!stop);
+    if (stop) { latch.clear(); pendingPasteKs = 0; }
+  }, 100);
   async function send(obj) {
     if (readOnly && obj.type !== "stats" && obj.type !== "keyframe" && obj.type !== "log") return;
+    obj = inputPause.pass(obj);
+    if (!obj) return;
     try { await inputWriter.write(enc.encode(JSON.stringify(obj) + "\n")); }
     catch (e) { /* writer closed during teardown */ }
   }
@@ -1333,7 +1360,10 @@ async function main() {
         const buf = new ArrayBuffer(13);
         const v = new DataView(buf);
         v.setUint8(0, 0x10);
-        v.setUint32(1, buttonMask >>> 0);
+        const mv = inputPause.pass({type: "mouse", buttons: buttonMask,
+                                    x: pendingMove[0], y: pendingMove[1]});
+        if (!mv) { pendingMove = null; return; }
+        v.setUint32(1, mv.buttons >>> 0);
         v.setInt32(5, pendingMove[0]);
         v.setInt32(9, pendingMove[1]);
         dgWriter.write(new Uint8Array(buf)).catch(() => {});
@@ -1673,7 +1703,8 @@ async function main() {
     } else if (macSilent >= MAC_SILENT_S) {
       setStatus(`No answer from the Mac for ${macSilent.toFixed(0)} s. This picture may be old.`, "err", detail);
     } else {
-      setStatus(catchingUp ? "Catching up…"
+      setStatus(catchingUp ? (inputPause.paused() && !readOnly
+                  ? "Catching up… Keys and clicks are off until the picture is back." : "Catching up…")
                 : now < slowUntil ? "Connected, slow connection" : "Connected",
                 catchingUp ? "err" : "ok", detail);
     }
@@ -2098,6 +2129,56 @@ function readBE64(buf, off) {
 
 // Minimal JS keycode → X11 keysym map. Covers letters, digits,
 // arrows, Enter/Tab/Esc/Backspace, modifiers. Add as needed.
+// INPUTPAUSE-BEGIN
+// HPG fork: every key, click, wheel and paste passes here. Pausing lets go of
+// all that is held on the Mac; what is pressed meanwhile is dropped, not kept
+// for later. A key or button held across the end counts only once it has been
+// let go and pressed again. Releases always pass.
+function makeInputPause(sendRaw) {
+  let on = false, buttons = 0, deadButtons = 0, x = 0, y = 0;
+  const down = new Set();    // keysyms down on the Mac
+  const dead = new Set();    // physically held, not (any more) down on the Mac
+  // Ctrl, Cmd, Option without the Mac knowing: "q" must not arrive for Cmd+Q.
+  const isCombo = (ks) => (ks >= 0xffe3 && ks <= 0xffe4) || (ks >= 0xffe7 && ks <= 0xffec);
+  return {
+    paused: () => on,
+    set(stop) {
+      if (stop === on) return;
+      if (stop) {
+        for (const ks of [...down]) sendRaw({type: "key", down: false, keysym: ks, letGo: 1});
+        for (const ks of down) dead.add(ks);
+        down.clear();
+        if (buttons) sendRaw({type: "mouse", buttons: 0, x, y, letGo: 1});
+        deadButtons |= buttons;
+        buttons = 0;
+      }
+      on = stop;
+    },
+    // The message to send, or null.
+    pass(m) {
+      if (m.letGo) { const {letGo, ...rest} = m; return rest; }
+      if (m.type === "key") {
+        const ks = m.keysym;
+        if (!m.down) { down.delete(ks); dead.delete(ks); return m; }
+        if (on || dead.has(ks)) { dead.add(ks); return null; }
+        for (const d of dead) if (isCombo(d)) return null;
+        down.add(ks);
+        return m;
+      }
+      if (m.type === "mouse") {
+        if (on) { deadButtons = m.buttons; return null; }
+        deadButtons &= m.buttons;
+        buttons = m.buttons & ~deadButtons;
+        x = m.x; y = m.y;
+        return {...m, buttons};
+      }
+      if (on && (m.type === "scroll" || m.type === "clipboard")) return null;
+      return m;
+    },
+  };
+}
+// INPUTPAUSE-END
+
 // KEYLATCH-BEGIN (HPG fork; same behaviour as HPG's standard viewer key bar)
 // Keysyms as Apple's Screen Sharing reads them (measured, macOS 27).
 const KEYBAR_KEYSYM = {

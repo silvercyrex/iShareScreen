@@ -48,7 +48,7 @@ def test_a_decoder_that_gives_nothing_back_is_started_again():
     # Dec 30, 2026: after a lost frame the picture stood still for good while
     # the bar said "Connected" and every frame went into the decoder.
     check = PAGE.split("if (!decodeStalled()) return;")[1][:300]
-    assert "resetDecoder();" in check and "stalled = true;" in check
+    assert "resetDecoder(askForPicture);" in check and "stalled = true;" in check
     assert "|| stalled || decodeStalled()" in PAGE            # "Catching up…"
     server = (Path(__file__).resolve().parents[1]
               / "src/isharescreen/frontend/wt/server.py").read_text()

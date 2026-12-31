@@ -2076,7 +2076,10 @@ class WebTransportBridge:
                 # older than what it had seen — letting it repaint immediately
                 # instead of waiting on the FIR, which an IDLE host won't answer.
                 # On an active host the fresh IDR follows and supersedes it.
-                for kf_env in list(getattr(self, "_last_keyframe_env", {}).values()):
+                # HPG fork: not when the page asks for a fresh one; there the
+                # stored picture is older than the one on the screen.
+                for kf_env in ([] if msg.get("fresh") is True else
+                               list(getattr(self, "_last_keyframe_env", {}).values())):
                     self._broadcast_frame(kf_env)
             return
         if kind == "stats":
