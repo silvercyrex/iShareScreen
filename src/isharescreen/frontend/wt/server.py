@@ -63,7 +63,7 @@ from ...proxy.session import MAC_WAS_SILENT, SIGN_IN_OR_OUT, Session, SessionCon
 from ...proxy.media.avc_nalu import au_is_keyframe, au_has_sps
 from ...proxy.media.avc import _patch_avc_sps_dpb, _sps_signal_no_reorder
 from ...proxy.media.video_diag import sps_summary
-from ...util.plain import plain_reason
+from ...util.plain import account_locked, plain_reason
 from .audio import OpusEncoder
 from .capsule import CapsuleType, H3Capsule, H3CapsuleDecoder
 from .cert import write_cert, trust_cert_in_keychain, is_cert_trusted
@@ -1663,7 +1663,7 @@ class WebTransportBridge:
                     log.error("automatic reconnect: login refused; no more tries")
                     self._loop.call_soon_threadsafe(self._auto_cancel)
                 log.error("Mac login failed: %s", e)
-                if self._password_from_page:
+                if self._password_from_page and not account_locked(e):
                     self._pw_tries_left -= 1
                     if self._pw_tries_left > 0 and self._loop is not None:
                         self._loop.call_soon_threadsafe(

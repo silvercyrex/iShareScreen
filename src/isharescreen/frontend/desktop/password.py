@@ -14,7 +14,7 @@ import logging
 import threading
 from typing import Callable, Optional
 
-from ...util.plain import LOGIN_REFUSED, plain_reason
+from ...util.plain import ACCOUNT_LOCKED, LOGIN_REFUSED, account_locked, plain_reason
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +25,8 @@ def _classify(exc: BaseException) -> "tuple[str, int, bool]":
     """(message for the user, exit code, may the user try again)."""
     from ...proxy.protocol.auth import AuthError
     if isinstance(exc, AuthError):
+        if account_locked(exc):         # another try now can't work
+            return ACCOUNT_LOCKED, 2, False
         # The Mac gives one answer for a wrong password and for an account
         # that isn't allowed to share its screen.
         return LOGIN_REFUSED, 2, True

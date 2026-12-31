@@ -10,7 +10,7 @@ import pytest
 from isharescreen.frontend.wt.server import WebTransportBridge
 from isharescreen.gui.connect import _viewer_url
 from isharescreen.proxy.session import Session, SessionConfig
-from isharescreen.util.plain import LOGIN_REFUSED, plain_reason
+from isharescreen.util.plain import ACCOUNT_LOCKED, LOGIN_REFUSED, plain_reason
 
 SRC = Path(__file__).resolve().parents[1] / "src/isharescreen"
 PAGE = (SRC / "frontend/wt/static/index.html").read_text()
@@ -19,6 +19,9 @@ SERVER = (SRC / "frontend/wt/server.py").read_text()
 
 @pytest.mark.parametrize("reason, start", [
     ("Mac login failed: non-SRP auth rejected: result=1", LOGIN_REFUSED),
+    ("Mac login failed: non-SRP auth rejected: result=2", ACCOUNT_LOCKED),
+    ("Mac login failed: SRP auth rejected: result=2", ACCOUNT_LOCKED),
+    ("Mac login failed: non-SRP auth rejected: result=20", LOGIN_REFUSED),
     ("could not start the screen stream: 10.0.0.9:5900 did not respond. The host may "
      "be off, on a different network", "The Mac doesn't answer."),
     ("could not start the screen stream: 10.0.0.9:5900 actively rejected the connection",
@@ -39,6 +42,11 @@ def test_known_failures_have_a_plain_sentence(reason, start):
     text = plain_reason(reason)
     assert text.startswith(start)
     assert not re.search(r"iss\b|RTP|burst|enc1103|5900|session-select", text)
+
+
+def test_the_status_page_recognises_a_locked_account():
+    assert "locked this account" in ACCOUNT_LOCKED
+    assert "locked this account" not in LOGIN_REFUSED
 
 
 @pytest.mark.parametrize("reason", ["terminated", "viewer left", "launcher closed", "", None])

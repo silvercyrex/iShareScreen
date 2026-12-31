@@ -327,6 +327,10 @@ helping a person in their own session, and IT working in a separate session.
   is allowed). Off stops both directions at the bridge, which then doesn't
   even fetch the Mac's text, so nothing copied meanwhile comes over later. It
   starts on and stays as set until the viewer is closed.
+- A login the Mac refuses with result 2 is said as "locked for a while" and
+  offers no further try: on Dec 30, 2026 three such answers matched "rate
+  limiting" in the Mac's own log, one of them for the right password. Result 1
+  stays "wrong name or password, or not allowed".
 - The debug dumps `ISS_LOG_RFB_IN` / `ISS_LOG_RFB_OUT` write no message body
   that can hold copied text or typed keys.
 - On a Windows or Linux computer, Ctrl+A/C/V/X/Z reach the Mac as
