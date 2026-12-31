@@ -323,6 +323,12 @@ helping a person in their own session, and IT working in a separate session.
   Off by default; never for view-only viewers; up to 256 K characters; logs
   hold lengths only. Only changes made during the session pass: connecting
   does not hand over what was copied on the Mac before. Text only for now.
+- A "Copy & paste: on/off" button in the page's bar (only where the clipboard
+  is allowed). Off stops both directions at the bridge, which then doesn't
+  even fetch the Mac's text, so nothing copied meanwhile comes over later. It
+  starts on and stays as set until the viewer is closed.
+- The debug dumps `ISS_LOG_RFB_IN` / `ISS_LOG_RFB_OUT` write no message body
+  that can hold copied text or typed keys.
 - On a Windows or Linux computer, Ctrl+A/C/V/X/Z reach the Mac as
   Cmd+A/C/V/X/Z (select all, copy, paste, cut, undo; Ctrl+Shift+Z redo).
   Other Ctrl combinations stay Ctrl. `?ctrl=ctrl` in the page URL turns it

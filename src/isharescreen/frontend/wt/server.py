@@ -1287,6 +1287,8 @@ class WebTransportBridge:
         viewer.send_control({"type": "auth_ok", "read_only": ro,
                              "source_url": self.source_url,
                              "clipboard": self._clipboard and not ro,
+                             **({"clipboard_on": self._clipboard_on}
+                                if self._clipboard and not ro else {}),
                              **({"busy": True} if busy else {})})
         self._events.emit("viewer_joined", user=adm.user, sid=adm.sid,
                           read_only=ro, viewers=len(self.viewers) + 1)
@@ -1595,6 +1597,7 @@ class WebTransportBridge:
             # doesn't dirty the frame / wake the encoder.
             session.set_cursor_callback(self._on_cursor)
             if self._clipboard:
+                session.clipboard_paused = not self._clipboard_on
                 session.set_clipboard_text_callback(self._on_mac_clipboard)
             # Audio: opus encoder + callback hook. Audio runs on its
             # own thread (the session's audio RX thread). Each Opus
@@ -2237,6 +2240,9 @@ class WebTransportBridge:
             # collapse into a single restart cycle.
             self._restart_session("wt-session-resreconnect")
             return
+        if kind == "clipboard_switch":
+            self._switch_clipboard(bool(msg.get("on")))
+            return
         if kind == "reconnect":
             self._reconnect_after_mac_lost()
             return
@@ -2271,8 +2277,24 @@ class WebTransportBridge:
 
     # HPG fork: clipboard text between the Mac and the controlling viewer.
     # Lengths are logged, never the text.
+
+    # The page's on/off button; starts on, and stays as set when the page is
+    # loaded again or the Mac is connected again.
+    _clipboard_on = True
+
+    def _switch_clipboard(self, on: bool) -> None:
+        """The page's "Copy & paste" button. Off: no text either way, and the
+        Mac's isn't fetched, so nothing copied meanwhile comes over later."""
+        if not self._clipboard or on == self._clipboard_on:
+            return
+        self._clipboard_on = on
+        self._clip_to_viewer = self._clip_to_mac = None
+        if self._session is not None:
+            self._session.clipboard_paused = not on
+        log.info("clipboard switched %s by the viewer", "on" if on else "off")
+
     def _clipboard_to_mac(self, text) -> None:
-        if not self._clipboard or self._session is None:
+        if not self._clipboard or not self._clipboard_on or self._session is None:
             return
         if not isinstance(text, str) or not text:
             return
@@ -2286,7 +2308,7 @@ class WebTransportBridge:
 
     def _on_mac_clipboard(self, text: str) -> None:
         """Session TCP thread: text was copied on the Mac."""
-        if not text or self._held():
+        if not text or not self._clipboard_on or self._held():
             return
         # Our own paste coming back from the Mac is skipped once; any other
         # text ends that, so a later real copy of the same text still arrives.
@@ -2314,6 +2336,8 @@ class WebTransportBridge:
     def _queue_clipboard_to_viewer(self, text: str) -> None:
         # Coalesce: a Mac rewriting its clipboard in a loop sends the viewer
         # only the newest text, a few times a second at most.
+        if not self._clipboard_on:
+            return
         self._clip_to_viewer = text
         if getattr(self, "_clip_handle", None) is None:
             self._clip_handle = self._loop.call_later(0.3, self._flush_clipboard_to_viewer)

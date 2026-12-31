@@ -863,6 +863,10 @@ class Session:
         # that came FROM the host doesn't get sent BACK as a fresh
         # outbound msg 0x06 ClientCutText.
         self._last_received_clipboard_text: Optional[str] = None
+        # HPG fork: True while the person has switched copy and paste off. The
+        # Mac's text isn't even fetched then, so nothing copied meanwhile
+        # comes over when it is switched on again.
+        self.clipboard_paused = False
         # HPG fork: media socket SO_RCVBUF readback (0 = unknown/not Linux).
         self.udp_rcvbuf = 0
 
@@ -3869,7 +3873,13 @@ class Session:
         self._last_tcp_rx_t = time.monotonic()
         # Optional RE hook: dump every inbound RFB msg type + body.
         if os.environ.get("ISS_LOG_RFB_IN") == "1":
-            log.info("RX type=0x%02x len=%d body=%s", msg[0], len(msg), msg[:512].hex())
+            # HPG fork: never what was copied on the Mac. The later pieces of a
+            # long text have no type byte, so with the clipboard on no body is
+            # written at all.
+            clip = (self._config.clipboard_sync or msg[0] in (0x1f, 0x03)
+                    or os.environ.get("ISS_CLIP", "0") == "1")
+            log.info("RX type=0x%02x len=%d body=%s", msg[0], len(msg),
+                     "(not logged: clipboard on)" if clip else msg[:512].hex())
 
         # Multi-cipher-frame 0x1f reassembly: continuation frames don't
         # carry a type byte, so any inbound msg while reassembly is
@@ -3901,7 +3911,7 @@ class Session:
             # Only log on change — the host re-pushes the same status
             # (typically cmd=4) every couple seconds, which is pure noise.
             if cmd != self._last_misc_status_cmd:
-                log.debug("server sent 0x14 misc-status (cmd=%s): %s", cmd, msg.hex())
+                log.debug("server sent 0x14 misc-status (cmd=%s): %s", cmd, msg[:8].hex())
                 self._last_misc_status_cmd = cmd
             if cmd == 11:
                 # HPG fork: the Mac's user session changed (login window,
@@ -3910,7 +3920,7 @@ class Session:
                 self._last_ctrl_event = ("user session change", time.monotonic())
             if cmd == MISC_STATUS_SIGN_IN:
                 self._sign_in_suspected("the Mac said so")
-            if cmd == 2:
+            if cmd == 2 and not self.clipboard_paused:
                 log.info("remote clipboard changed; sending fetch (0x0b)")
                 try:
                     self._input.send_clipboard_fetch()
@@ -4445,6 +4455,8 @@ class Session:
     def _handle_clipboard_send(self, full_msg: bytes) -> None:
         """A complete 0x1f payload arrived — decompress, parse, push the
         first text flavor onto the local clipboard so the user can paste."""
+        if self.clipboard_paused:
+            return      # HPG fork: switched off while this was on its way
         from .protocol import clipboard as clip
         from . import local_clipboard
         hdr = clip.parse_clipboard_send_header(full_msg)
@@ -4456,7 +4468,7 @@ class Session:
                 full_msg[16:16 + compressed]
             )
         except Exception as e:
-            log.warning("clipboard decompress failed: %s", e)
+            log.warning("clipboard decompress failed: %s", type(e).__name__)
             return
         if len(decompressed) != uncompressed:
             log.debug(
@@ -4466,7 +4478,7 @@ class Session:
         try:
             items = clip.parse_clipboard_items(decompressed)
         except Exception as e:
-            log.warning("clipboard parse failed: %s", e)
+            log.warning("clipboard parse failed: %s", type(e).__name__)
             return
         utis = [it.primary_uti for it in items]
         text = clip.text_from_items(items)
@@ -4490,7 +4502,7 @@ class Session:
             try:
                 cb(text)
             except Exception as e:  # pragma: no cover
-                log.debug("clipboard text callback raised: %s", e)
+                log.debug("clipboard text callback raised: %s", type(e).__name__)
 
     # ── TX loop (heartbeat + RTCP + on-demand FIR/PLI/NACK + watchdog) ─
 

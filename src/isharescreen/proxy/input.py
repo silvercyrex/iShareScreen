@@ -236,7 +236,9 @@ class InputController:
                 ctr = getattr(self._cipher, "_enc_ctr", None)
                 log.info("TX type=0x%02x len=%d ctr=%s body=%s",
                          payload[0] if payload else 0, len(payload), ctr,
-                         payload.hex())
+                         # HPG fork: no typed key and no clipboard text.
+                         "(not logged)" if payload[:1] in (b"\x04", b"\x06", b"\x1f")
+                         else payload.hex())
             try:
                 # encrypt_and_send holds the cipher lock across both the
                 # record-counter bump and the sendall, so input events

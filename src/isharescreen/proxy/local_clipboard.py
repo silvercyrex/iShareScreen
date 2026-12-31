@@ -56,7 +56,7 @@ def push_text(text: str) -> bool:
         pyperclip.copy(text)
         return True
     except pyperclip.PyperclipException as e:
-        log.debug("local clipboard push failed: %s", e)
+        log.debug("local clipboard push failed: %s", type(e).__name__)
         return False
 
 

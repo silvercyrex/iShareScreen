@@ -70,7 +70,7 @@
   #status:not(.ok) { flex-basis: auto; max-width: 100%; }
   #status.ok { color: #cfd2d6; }
   #status.err { color: #ffb4b4; }
-  #unmute, #res, #disp {
+  #unmute, #res, #disp, #clip-switch {
     flex: 0 0 auto;
     background: rgba(255,255,255,.08); color: #fff;
     border: 1px solid rgba(255,255,255,.18);
@@ -80,7 +80,9 @@
     font: inherit;
   }
   #unmute { width: 32px; padding: 0; text-align: center; font-size: 14px; line-height: 26px; }
-  #unmute:hover, #res:hover, #disp:hover { background: rgba(20,120,220,.85); }
+  #clip-switch { white-space: nowrap; }
+  #clip-switch[aria-pressed="false"] { color: #aaa; }
+  #unmute:hover, #res:hover, #disp:hover, #clip-switch:hover { background: rgba(20,120,220,.85); }
   #res { max-width: 130px; }
   #res option, #disp option, #keybar option { background: #1c1c1e; color: #eee; }
   #fs-btn {
@@ -214,6 +216,7 @@
     <option value="">🖥 Displays…</option>
   </select>
   <button id="unmute" title="Toggle audio">🔇</button>
+  <button id="clip-switch" type="button" style="display:none"></button>
   <button id="fs-btn" title="Fullscreen (auto-hides this bar)">⛶</button>
   <span id="ro-badge" title="You can watch but not control this screen" style="display:none">View only</span>
   <button id="reconnect-btn" style="display:none" title="The Mac closed the screen sharing connection; connect again with the same login">↻ Reconnect</button>
@@ -1030,7 +1033,8 @@ async function main() {
   // HPG fork: the credential is the first line; nothing else counts before it.
   let readOnly = true;   // until the bridge says otherwise
   // HPG fork: clipboard text with the Mac (bridge --clipboard text, controller only).
-  let clipOn = false;
+  let clipOn = false;       // allowed here, and switched on
+  let clipAllowed = false;
   let pendingPasteKs = 0;   // the V of Ctrl/Cmd+V, held until the paste event
   // HPG fork: on a Windows/Linux computer, Ctrl+A/C/V/X/Z reach the Mac as
   // Cmd+A/C/V/X/Z (select all, copy, paste, cut, undo), which is what Mac apps
@@ -1048,6 +1052,7 @@ async function main() {
   const CLIP_MAX = 256 * 1024;   // the bridge's limit, in characters
   let macClipText = null;   // copied on the Mac, not yet on this clipboard
   const clipBtn = document.getElementById("clip-btn");
+  const clipSwitch = document.getElementById("clip-switch");
   const reconnectBtn = document.getElementById("reconnect-btn");
   reconnectBtn.addEventListener("click", (e) => {
     e.preventDefault();
@@ -1081,7 +1086,8 @@ async function main() {
           badge.textContent = m.busy ? "View only: somebody else has control" : "View only";
           setKeybarEnabled(!readOnly);
           setSourceUrl(m.source_url);
-          clipOn = !!m.clipboard && !readOnly;
+          clipAllowed = !!m.clipboard && !readOnly;
+          showClipSwitch(clipAllowed && m.clipboard_on !== false);
         } else if (m.type === "auth_failed") {
           blankScreen();
           holdStatus("This viewer link isn't valid any more. Open the session again.", "err",
@@ -1437,6 +1443,28 @@ async function main() {
     }
   }
   clipBtn.addEventListener("click", (e) => { e.preventDefault(); copyMacClip(); });
+  // On/off for both directions; the bridge stops too, not only this page.
+  function showClipSwitch(on) {
+    clipOn = on;
+    if (!on) {
+      macClipText = null;
+      clipBtn.style.display = "none";
+    }
+    clipSwitch.style.display = clipAllowed ? "" : "none";
+    clipSwitch.textContent = `Copy & paste: ${on ? "on" : "off"}`;
+    clipSwitch.setAttribute("aria-pressed", String(on));
+    clipSwitch.title = on
+      ? "Text copied on the Mac comes to this computer, and pasting here sends "
+        + "this computer's copied text to the Mac. Click to switch it off."
+      : "No copied text goes between this computer and the Mac. Click to switch it on.";
+  }
+  clipSwitch.addEventListener("click", (e) => {
+    e.preventDefault();
+    clipSwitch.blur();               // or the next Space or Return would press it
+    if (!clipAllowed) return;
+    showClipSwitch(!clipOn);
+    send({type: "clipboard_switch", on: clipOn});
+  });
   function isPasteKey(e) {
     return clipOn && !e.altKey && (e.ctrlKey || e.metaKey)
       && (e.key === "v" || e.key === "V");

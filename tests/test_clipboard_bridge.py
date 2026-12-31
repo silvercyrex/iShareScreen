@@ -18,6 +18,8 @@ class _Input:
 
 
 class _Session:
+    clipboard_paused = False
+
     def __init__(self):
         self.input = _Input()
 
@@ -42,7 +44,7 @@ class _Loop:
 
 def _bridge(clipboard=True):
     b = WebTransportBridge.__new__(WebTransportBridge)
-    b._clipboard = clipboard
+    b._clipboard, b._clipboard_on = clipboard, True
     b._session = _Session()
     b._loop = _Loop()
     b._controller = _Viewer()
@@ -156,3 +158,97 @@ def test_other_mac_text_ends_the_echo_wait():
     b._on_mac_clipboard("B")                      # the echo never came
     b._on_mac_clipboard("A")
     assert [c["text"] for c in b._controller.controls] == ["B", "A"]
+
+
+def test_switched_off_nothing_goes_either_way_and_the_mac_is_not_asked(caplog):
+    caplog.set_level(logging.INFO)
+    b = _bridge()
+    b._view_only = False
+    b._note_input = lambda v: None
+    b._controller.admission = object()
+    switch = lambda on: b.handle_input_event({"type": "clipboard_switch", "on": on}, b._controller)
+    switch(False)
+    b._clipboard_to_mac("secret here")
+    b._on_mac_clipboard("secret there")
+    assert b._session.input.sent == [] and b._controller.controls == []
+    assert b._session.clipboard_paused
+    switch(True)
+    b._clipboard_to_mac("new")
+    b._on_mac_clipboard("newer")
+    assert b._session.input.sent == ["new"] and not b._session.clipboard_paused
+    assert b._controller.controls == [{"type": "clipboard", "text": "newer"}]
+    assert "switched off" in caplog.text and "secret" not in caplog.text
+
+
+def test_switching_off_drops_text_still_waiting_for_the_page():
+    b = _bridge()
+
+    class _Wait(_Loop):
+        def call_later(self, delay, fn, *args):
+            self.fn = fn
+            return object()
+    b._loop = _Wait()
+    b._on_mac_clipboard("waiting")
+    b._switch_clipboard(False)
+    b._loop.fn()
+    assert b._controller.controls == []
+
+
+def test_the_page_cannot_switch_on_what_the_launcher_left_off():
+    b = _bridge(clipboard=False)
+    b._clipboard_on = False
+    b._switch_clipboard(True)
+    b._clipboard_to_mac("x")
+    b._on_mac_clipboard("y")
+    assert not b._clipboard_on and b._session.input.sent == []
+
+
+def _mac_session():
+    from isharescreen.proxy.session import Session
+    s = Session(SessionConfig(host="mac", username="u", password="p", clipboard_sync=True))
+    s.fetched = []
+
+    class _In:
+        def send_clipboard_fetch(self):
+            s.fetched.append(1)
+    s._input = _In()
+    return s
+
+
+CHANGED = bytes([0x14, 0, 0, 4, 0, 1, 0, 2])
+
+
+def test_a_copy_made_while_off_is_never_fetched():
+    from isharescreen.proxy.protocol.clipboard import build_clipboard_send
+    s = _mac_session()
+    got = []
+    s.set_clipboard_text_callback(got.append)
+    s.clipboard_paused = True
+    s._handle_tcp_msg(CHANGED)
+    s._handle_clipboard_send(build_clipboard_send("on its way"))
+    s.clipboard_paused = False
+    assert s.fetched == [] and got == []
+    s._handle_tcp_msg(CHANGED)
+    assert s.fetched == [1]
+
+
+def test_debug_dumps_never_hold_copied_text_or_keys(monkeypatch, caplog):
+    from isharescreen.proxy.input import InputController
+    from isharescreen.proxy.protocol.clipboard import build_clipboard_send
+    monkeypatch.setenv("ISS_LOG_RFB_IN", "1")
+    monkeypatch.setenv("ISS_LOG_RFB_OUT", "1")
+    caplog.set_level(logging.DEBUG)
+    clip = build_clipboard_send("secret " * 400)
+    s = _mac_session()
+    for piece in (clip[:40], clip[40:]):          # the second has no type byte
+        s._handle_tcp_msg(piece)
+        assert piece[:8].hex() not in caplog.text and piece[-8:].hex() not in caplog.text
+
+    class _Sock:
+        def sendall(self, data):
+            pass
+    out = InputController(_Sock(), None, server_width=9, server_height=9)
+    out.cut_text("secret")
+    out.key_event(True, ord("s"))
+    assert build_clipboard_send("secret").hex() not in caplog.text
+    assert caplog.text.count("(not logged)") == 2 and "00000073" not in caplog.text
