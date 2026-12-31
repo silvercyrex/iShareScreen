@@ -22,6 +22,7 @@ import logging
 import socket
 import struct
 import threading
+import time
 from typing import Optional
 
 from Crypto.Cipher import AES
@@ -143,6 +144,36 @@ class InputController:
     def pointer_event(self, buttons: int, x: int, y: int) -> None:
         cx = max(0, min(self._w - 1, int(x))) + self._ox
         cy = max(0, min(self._h - 1, int(y))) + self._oy
+        self._split_slow_clicks(buttons, cx, cy)
+        self._send_pointer(buttons, cx, cy)
+
+    # HPG fork: our pointer events carry no time (the format of the field is
+    # not known: 11 were tried on macOS 27.3.1, each lost the real
+    # double-click or changed nothing), so for the Mac all of them happen at once: a second click on
+    # exactly the same spot is a double-click, however late it comes. The
+    # pointer leaving the spot ends that, so before a late second press it
+    # goes one point aside and back.
+    _DOUBLE_CLICK_S = 0.5
+    _buttons = 0
+    _press_at: Optional[tuple[int, int]] = None    # None: moved since
+    _press_t = 0.0
+
+    def _split_slow_clicks(self, buttons: int, x: int, y: int) -> None:
+        clicks = buttons & 7                       # not the wheel's bits
+        pressed = clicks & ~self._buttons
+        self._buttons = clicks
+        if self._press_at is not None and self._press_at != (x, y):
+            self._press_at = None
+        if not pressed:
+            return
+        now = time.monotonic()
+        if (self._press_at is not None and clicks == pressed
+                and now - self._press_t > self._DOUBLE_CLICK_S):
+            self._send_pointer(0, x - 1 if x > self._ox else x + 1, y)
+            self._send_pointer(0, x, y)
+        self._press_at, self._press_t = (x, y), now
+
+    def _send_pointer(self, buttons: int, cx: int, cy: int) -> None:
         if self._cipher is not None:
             # Apple's stock HP client (both cmd=1 console-share and
             # cmd=2 alt-user) wraps every pointer event in msg 0x10
