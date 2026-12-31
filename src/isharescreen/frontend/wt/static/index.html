@@ -42,6 +42,8 @@
     transition: transform .18s ease;
   }
   #topbar.err { background: rgba(120,20,20,.95); color: #fff; }
+  /* HPG fork: something to do, nothing broken. */
+  #topbar.note { background: rgba(28,58,92,.95); color: #fff; }
   /* In fullscreen the bar slides up by default and only re-appears
      when the cursor enters the reveal zone. */
   body.fullscreen #topbar {
@@ -70,6 +72,7 @@
   #status:not(.ok) { flex-basis: auto; max-width: 100%; }
   #status.ok { color: #cfd2d6; }
   #status.err { color: #ffb4b4; }
+  #status.note { color: #dcebff; }
   #unmute, #res, #disp, #clip-switch {
     flex: 0 0 auto;
     background: rgba(255,255,255,.08); color: #fff;
@@ -117,6 +120,16 @@
   #reconnect-btn { flex: 0 0 auto; background: rgba(220,80,40,.9); color: #fff;
     border: 1px solid rgba(255,140,100,.6); border-radius: 4px; cursor: pointer;
     height: 26px; padding: 0 10px; font: inherit; white-space: nowrap; }
+  #topbar.note #reconnect-btn { background: rgba(20,120,220,.9); border-color: rgba(90,170,255,.6); }
+  /* The same button in the middle of the empty screen; Return presses it. */
+  #again { position: fixed; inset: var(--bar-h) 0 0; display: none; align-items: center;
+    justify-content: center; z-index: 15; }
+  #again button { background: rgba(20,120,220,.95); color: #fff; font: inherit; font-size: 18px;
+    font-weight: 600; padding: 14px 34px; border: 1px solid rgba(90,170,255,.6);
+    border-radius: 8px; cursor: pointer; }
+  #again button:hover:not(:disabled) { background: rgba(40,140,240,1); }
+  #again button:focus { outline: 3px solid rgba(150,200,255,.9); outline-offset: 3px; }
+  #again button:disabled { opacity: .45; cursor: default; }
   #clip-btn {
     flex: 0 0 auto; background: rgba(40,140,240,.85); color: #fff;
     border: 1px solid rgba(90,170,255,.6); border-radius: 4px; cursor: pointer;
@@ -157,6 +170,7 @@
   <div id="pwerr"></div>
   <button type="submit">Connect</button>
 </form></div>
+<div id="again"><button type="button" id="again-btn" disabled>↻ Reconnect</button></div>
 <div id="topbar">
   <span id="status">Connecting…</span>
   <span id="keybar" role="toolbar" aria-label="Keys for the Mac">
@@ -270,7 +284,8 @@ function setStatus(msg, klass, detail) {
   // failure (the bar is the only carrier of state when stats are
   // hidden, since errors auto-pop the bar into view).
   topbar.classList.toggle("err", klass === "err");
-  if (klass === "err") topbar.classList.add("show");
+  topbar.classList.toggle("note", klass === "note");
+  if (klass === "err" || klass === "note") topbar.classList.add("show");
 }
 
 // Top bar behaviour:
@@ -290,7 +305,7 @@ function setStatus(msg, klass, detail) {
   const scheduleHide = (delay = 600) => {
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
-      if (!topbar.classList.contains("err")) topbar.classList.remove("show");
+      if (!topbar.matches(".err, .note")) topbar.classList.remove("show");
     }, delay);
   };
   document.addEventListener("mousemove", (e) => {
@@ -1089,12 +1104,63 @@ async function main() {
   const clipBtn = document.getElementById("clip-btn");
   const clipSwitch = document.getElementById("clip-switch");
   const reconnectBtn = document.getElementById("reconnect-btn");
-  reconnectBtn.addEventListener("click", (e) => {
+  // The button in the middle takes Return and clicks only after a second
+  // without any other key or click: what somebody was still typing for the
+  // screen that just went away must not press it.
+  // AGAIN-BEGIN
+  function makeAgain(QUIET_MS = 1000) {
+    let last = null;                    // null: not shown
+    return {
+      show(now) { last = now; },
+      hide() { last = null; },
+      shown() { return last !== null; },
+      ready(now) { return last !== null && now - last >= QUIET_MS; },
+      // -> true: press the button
+      key(name, repeat, now) {
+        if (last === null) return false;
+        if (name === "Enter" && !repeat) return this.ready(now);
+        last = now;
+        return false;
+      },
+      mouse(now) { if (last !== null && !this.ready(now)) last = now; },
+    };
+  }
+  // AGAIN-END
+  const again = makeAgain();
+  const againBox = document.getElementById("again");
+  const againBtn = document.getElementById("again-btn");
+  let againTimer = null;
+  function showReconnect(on) {
+    reconnectBtn.style.display = on ? "" : "none";
+    againBox.style.display = on ? "flex" : "none";
+    againBtn.disabled = true;
+    clearInterval(againTimer); againTimer = null;
+    if (!on) { again.hide(); return; }
+    again.show(performance.now());
+    againTimer = setInterval(() => {
+      const ok = again.ready(performance.now());
+      if (ok !== againBtn.disabled) return;
+      againBtn.disabled = !ok;
+      if (ok) againBtn.focus({preventScroll: true});
+    }, 50);
+  }
+  window.addEventListener("keydown", (e) => {
+    if (!again.shown() || pwBox.contains(e.target)) return;
+    if (again.key(e.key, e.repeat, performance.now())) reconnect();
+    else if (e.key !== "Enter") return;
+    e.preventDefault(); e.stopPropagation();
+  }, true);
+  window.addEventListener("mousedown", () => again.mouse(performance.now()), true);
+  againBtn.addEventListener("click", (e) => {
     e.preventDefault();
-    reconnectBtn.style.display = "none";
+    if (again.ready(performance.now())) reconnect();
+  });
+  reconnectBtn.addEventListener("click", (e) => { e.preventDefault(); reconnect(); });
+  function reconnect() {
+    showReconnect(false);
     holdStatus("Connecting to the Mac again…", "", {picture: true, slow: STILL_WAITING});
     send({type: "reconnect"});
-  });
+  }
   await inputWriter.write(enc.encode(JSON.stringify(boot.auth) + "\n"));
   boot.auth = null;
   __logSink = (rec) => send(rec);
@@ -1124,13 +1190,14 @@ async function main() {
           clipAllowed = !!m.clipboard && !readOnly;
           showClipSwitch(clipAllowed && m.clipboard_on !== false);
         } else if (m.type === "auth_failed") {
+          showReconnect(false);
           blankScreen();
           holdStatus("This viewer link isn't valid any more. Open the session again.", "err",
                      {detail: `not allowed: ${m.reason || "refused"}`, final: true, cause: "not_valid"});
         } else if (m.type === "ended") {
           blankScreen();
           pwBox.style.display = "none";
-          reconnectBtn.style.display = "none";
+          showReconnect(false);
           holdStatus(m.text || "The session has ended.", "err",
                      {detail: `session ended: ${m.reason || ""}`, final: true,
                       cause: m.exit_code === 2 ? "login_refused" : "ended"});
@@ -1149,21 +1216,23 @@ async function main() {
               + `Connecting again (try ${m.try} of ${m.tries})…`
             : m.signed_in
               ? (m.silent ? "The Mac didn't answer for a while."
-                 : m.or_out ? "Somebody signed in or out at this Mac."
+                 : m.or_out ? "The Mac's screen changed after a sign-in or sign-out."
                           : "Somebody signed in at this Mac.") + (readOnly ? " The picture was stopped."
+                  : m.or_out ? " Click Reconnect to go on."
                   : " Click Reconnect to see the screen.")
             : m.gave_up
               ? "The Mac's screen did not come back."
                 + (m.occupied ? " Somebody may be signed in there." : "")
               : "The Mac closed the screen sharing connection.",
-            trying ? "" : "err");
-          reconnectBtn.style.display = readOnly || trying ? "none" : "";
+            // A stop after a sign-in is no fault, so it isn't red.
+            trying ? "" : m.signed_in && !m.silent ? "note" : "err");
+          showReconnect(!(readOnly || trying));
         } else if (m.type === "mac_back") {
           // A new Mac session is up (someone reconnected, or it was started
           // another way): every viewer drops the notice and the button.
           // The screen stays empty until the new picture is there (2-4 s),
           // so the bar doesn't say "Connected" before that.
-          reconnectBtn.style.display = "none";
+          showReconnect(false);
           holdStatus("The Mac is back. Waiting for the picture…", "",
                      {picture: true, ms: 20000});
         } else if (m.type === "clipboard_too_long" && clipOn) {
@@ -2115,6 +2184,7 @@ async function main() {
         srvLog("info", "single-stream reset — resyncing on next stream");
       }
     }
+    showReconnect(false);
     blankScreen();
     holdStatus("The connection was lost. Close this session and connect again.", "err",
              {detail: "WT closed", final: true, cause: "link_lost"});
@@ -2155,6 +2225,7 @@ async function main() {
     // stream is now unawaited, so swallow it here (drainReorder covers the gap)
     // rather than leak an unhandled rejection.
   }
+  showReconnect(false);
   blankScreen();
   holdStatus("The connection was lost. Close this session and connect again.", "err",
              {detail: "WT closed", final: true, cause: "link_lost"});

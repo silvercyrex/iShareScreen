@@ -420,7 +420,14 @@ helping a person in their own session, and IT working in a separate session.
   leave the connection open and only stop the video (27.3.1), and a sign-in
   can look the same shortly before the message comes; the message itself came
   at one such sign-out too. So the page says "signed in" only when the Mac
-  names another person, otherwise "signed in or out".
+  names another person, otherwise "The Mac's screen changed after a sign-in or
+  sign-out. Click Reconnect to go on." (a blue notice, not a red fault). That
+  includes the viewer's own sign-in: the Mac names everybody but the login
+  account itself, so it can't be told apart for certain.
+- Whenever Reconnect is offered it also stands in the middle of the empty
+  screen and gets the focus, so Return is enough: only after 1 s without any
+  other key or click, and never from a Return held down, so that what was
+  being typed for the screen that went away doesn't press it.
 - Every stop (sign-in or sign-out, the Mac closing the connection, a lost
   link, the end of the session) empties the page's screen at once; it stays
   empty until the next picture. Nobody's desktop stays standing.
