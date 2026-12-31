@@ -22,6 +22,7 @@ import logging
 import socket
 import struct
 import threading
+import time
 from typing import Optional
 
 from Crypto.Cipher import AES
@@ -44,7 +45,7 @@ log = logging.getLogger(__name__)
 
 
 def _build_msg10_pointer(
-    cbc_key: bytes, buttons: int, x: int, y: int,
+    cbc_key: bytes, buttons: int, x: int, y: int, t_ns: int,
 ) -> bytes:
     """Build an 18-byte msg 0x10 HandleEncryptedEventMessage wrapping
     one pointer event. Reverse-engineered from screensharingd
@@ -58,8 +59,14 @@ def _build_msg10_pointer(
     Plaintext (16 bytes), encrypted with cbc_key (the post-toggle
     cryptor that replaced the SRP-K-derived ecb_key inside
     HandleSetEncryptionMessage when iss sent msg 0x12):
-        [0..9]     pad/timing — 10 bytes (daemon byte-swaps as 2×u32
-                                but doesn't enforce values)
+        [0..1]     pad
+        [2..5]     u32 BE, lower half of the time in nanoseconds
+        [6..9]     u32 BE, upper half
+                   HPG fork: upstream sent zeros, so for the Mac all clicks
+                   happened at once and a second click on the same spot was a
+                   double-click however late it came. Any clock will do, only
+                   the distance counts (macOS 27.3.1, Dec 31, 2026: the only
+                   one of 125 readings that explains 22 measured clicks).
         [10]       0xff sentinel  (REQUIRED — the daemon checks this
                                 byte and drops the event if not 0xff)
         [11]       button mask    (Apple-style: bit0=L, bit1=R, bit2=M)
@@ -67,7 +74,7 @@ def _build_msg10_pointer(
         [14..15]   u16 BE y
     """
     plaintext = (
-        b"\x00" * 10
+        struct.pack(">HII", 0, t_ns & 0xffffffff, (t_ns >> 32) & 0xffffffff)
         + b"\xff"
         + bytes([buttons & 0xff])
         + struct.pack(">HH", x & 0xffff, y & 0xffff)
@@ -153,7 +160,7 @@ class InputController:
             # path; matching the wrapper gets us cursor-shape
             # responsiveness parity.
             msg = _build_msg10_pointer(
-                self._cipher.cbc_key, buttons, cx, cy,
+                self._cipher.cbc_key, buttons, cx, cy, time.monotonic_ns(),
             )
         else:
             msg = build_pointer_event(buttons=buttons, x=cx, y=cy)

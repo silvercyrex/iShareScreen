@@ -327,6 +327,8 @@ helping a person in their own session, and IT working in a separate session.
   is allowed). Off stops both directions at the bridge, which then doesn't
   even fetch the Mac's text, so nothing copied meanwhile comes over later. It
   starts on and stays as set until the viewer is closed.
+- Pointer events carry their time. Upstream sent zeros, so the Mac took a
+  second click on exactly the same spot for a double-click even 30 s later.
 - In full screen, Chrome and Edge give the page the keys the system keeps for
   itself: the Windows key is Command, Alt+Tab is Command+Tab, Esc and Ctrl+W
   go to the Mac; holding Esc leaves full screen. Only the outermost page may
