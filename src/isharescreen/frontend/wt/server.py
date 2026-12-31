@@ -1990,6 +1990,7 @@ class WebTransportBridge:
         self._session_starting = False
         self._video_drops_last = 0
         if had_session:
+            self._torn_down_t = time.monotonic()
             self._events.emit("mac_disconnected", video_drops=video_drops)
             log.info("iss session torn down (video socket drops: %s)", video_drops)
 
@@ -2365,6 +2366,8 @@ class WebTransportBridge:
         v.send_control({"type": "clipboard", "text": text})
         log.info("clipboard from Mac: %d chars to viewer %d", len(text), v.session_id)
 
+    _torn_down_t = -1e9             # HPG fork: when the last connection was closed
+
     def _restart_session(self, thread_name: str) -> None:
         """Tear the Mac session down and start a fresh one for the viewers
         still here, off the event loop. Concurrent requests collapse into one
@@ -2377,7 +2380,11 @@ class WebTransportBridge:
             try:
                 self._teardown_session()
                 # Wait briefly for teardown to settle before fresh start.
-                time.sleep(0.5)
+                # HPG fork: only what is left of it; after a stop the old
+                # connection was closed long before the Reconnect click.
+                left = self._torn_down_t + 0.5 - time.monotonic()
+                if left > 0:
+                    time.sleep(min(left, 0.5))
                 with self._viewers_lock:
                     should_start = (
                         self._session is None

@@ -424,6 +424,12 @@ helping a person in their own session, and IT working in a separate session.
   sign-out. Click Reconnect to go on." (a blue notice, not a red fault). That
   includes the viewer's own sign-in: the Mac names everybody but the login
   account itself, so it can't be told apart for certain.
+- Reconnect is about 2 s faster (12 s on the lab Mac before). The Mac mostly
+  opens a connection with packets of one source and sends the picture from
+  another; at the start of an H.264 connection that one is taken after 0.3 s
+  of silence of the first, not 2 s (once, in the first 5 s; later as before).
+  And the 0.5 s pause before a restart is only waited if the old connection
+  was closed just now. The two looks at who is at the screen are unchanged.
 - Whenever Reconnect is offered it also stands in the middle of the empty
   screen and gets the focus, so Return is enough: only after 1 s without any
   other key or click, and never from a Return held down, so that what was

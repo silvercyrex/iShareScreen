@@ -236,6 +236,12 @@ _SSRC_ADOPT_COOLDOWN_S = 1.5
 # `_note_unknown_ssrc`) prevents re-adopting a previously-failed
 # group, eliminating the historical ping-pong concern.
 _SSRC_ADOPT_STALL_S = 2.0
+# HPG fork: at the start of a connection the Mac mostly (58 of 74 logged) sends
+# the opening packets from one source and the picture from another. Waiting the
+# whole stall then only throws the picture away. So in the first seconds, once,
+# this long without a packet of the first source is enough.
+_START_ADOPT_WINDOW_S = 5.0
+_START_ADOPT_SILENCE_S = 0.3
 
 # How long an incomplete RTP group can live in `pending_groups` before we
 # evict it as a permanent hole (the marker never arrived). Avoids the
@@ -1853,7 +1859,10 @@ class Session:
         self._stop_evt.clear()
         self._tx_wakeup.clear()
         self._fresh_evt.clear()
-        self._last_publish_t = time.monotonic()
+        self._last_publish_t = self._group_pkt_t = time.monotonic()
+        # H.264 only: tiled HEVC sends two groups on purpose at a curtain start.
+        self._start_adopt_until = (self._group_pkt_t + _START_ADOPT_WINDOW_S
+                                   if self._video_codec == "avc" else 0.0)
         self._spawn_threads()
         self._spawn_outbound_clipboard_poller()
 
@@ -3018,7 +3027,9 @@ class Session:
                 frame_rx_t[ts] = t_rx
 
             self._track_seq(ssrc, seq)
-            self._note_unknown_ssrc(ssrc)
+            if ssrc in self._ssrc_to_tile:
+                self._group_pkt_t = t_rx
+            self._note_unknown_ssrc(ssrc, t_rx)
             rctl = self._rctl
             if rctl is not None and ssrc in self._ssrc_to_tile:
                 rctl.note_packet(ssrc, seq, ts, len(pkt), time.monotonic())
@@ -3565,7 +3576,10 @@ class Session:
             self._roc[ssrc] += 1
         self._max_seq[ssrc] = seq
 
-    def _note_unknown_ssrc(self, ssrc: int) -> None:
+    _start_adopt_until = 0.0        # HPG fork: see _START_ADOPT_WINDOW_S
+    _group_pkt_t = 0.0              # last packet of a source in use
+
+    def _note_unknown_ssrc(self, ssrc: int, t_rx: float = 0.0) -> None:
         if ssrc in self._ssrc_to_tile or self._video_decryptor is None:
             return
         # Adopt only when we have no working group OR the current
@@ -3585,7 +3599,9 @@ class Session:
             self._last_publish_t > 0.0
             and now - self._last_publish_t < _SSRC_ADOPT_STALL_S
         )
-        if have_active_group and recently_published:
+        at_start = (t_rx < self._start_adopt_until
+                    and t_rx - self._group_pkt_t >= _START_ADOPT_SILENCE_S)
+        if have_active_group and recently_published and not at_start:
             return
         # Once at least 4 unknown SSRCs each have ≥N packets, swap maps
         # and request fresh IDRs. Skip any SSRC that's been part of a
@@ -3640,6 +3656,7 @@ class Session:
         # mid-session tile-count change rather than the connect-time value.
         self._observed_tile_count = len(new_map)
         self._last_ssrc_adopt_ts = now
+        self._start_adopt_until = 0.0
         # HPG fork: arrival times are keyed by RTP timestamp alone; entries
         # left by the abandoned group would be matched to the new group's
         # frames and show up as minutes-long "receive->forward" times.
