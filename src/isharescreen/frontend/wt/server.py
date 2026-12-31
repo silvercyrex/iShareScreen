@@ -1557,6 +1557,9 @@ class WebTransportBridge:
                     cfg, refuse_occupied=auto or restart, stop_on_sign_in=stop_on_sign_in,
                     expect_user=shown if restart and not auto else "")
             session = Session(cfg)
+            # HPG fork: before connecting, or a copy made on the Mac right then
+            # would still be fetched.
+            session.clipboard_paused = not self._clipboard_on
             try:
                 session.connect()
             except Exception:

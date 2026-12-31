@@ -252,3 +252,9 @@ def test_debug_dumps_never_hold_copied_text_or_keys(monkeypatch, caplog):
     out.key_event(True, ord("s"))
     assert build_clipboard_send("secret").hex() not in caplog.text
     assert caplog.text.count("(not logged)") == 2 and "00000073" not in caplog.text
+
+
+def test_off_is_known_before_a_new_connection_to_the_mac():
+    import inspect
+    start = inspect.getsource(srv).split("session = Session(cfg)")[1]
+    assert start.index("session.clipboard_paused = not self._clipboard_on") < start.index("session.connect()")
