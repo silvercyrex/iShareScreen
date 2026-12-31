@@ -327,6 +327,13 @@ helping a person in their own session, and IT working in a separate session.
   is allowed). Off stops both directions at the bridge, which then doesn't
   even fetch the Mac's text, so nothing copied meanwhile comes over later. It
   starts on and stays as set until the viewer is closed.
+- A picture that stands still after a lost frame comes back by itself. Seen on
+  Dec 30, 2026: a frame was lost, then the full picture sent as repair too;
+  Chrome's decoder took every later frame and gave none back, without an
+  error, and the bridge counted the old picture as healthy and asked for
+  nothing more. Now the page starts its decoder again when frames go in and
+  none comes out for 1 s (then 2, 4, 8 s) and says "Catching up…" meanwhile,
+  and a frame lost after a request allows the next request.
 - A login the Mac refuses with result 2 is said as "locked for a while" and
   offers no further try: on Dec 30, 2026 three such answers matched "rate
   limiting" in the Mac's own log, one of them for the right password. Result 1

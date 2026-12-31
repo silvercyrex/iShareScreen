@@ -1036,6 +1036,7 @@ class Session:
             gate.mark_decode_error(tile_idx)
             self._send_fir_for_tile(tile_idx)
 
+    _au_dropped_t = 0.0         # HPG fork: see _drain_pending_fir
     _probe_thread: Optional[threading.Thread] = None
 
     def _start_screen_probe(self) -> None:
@@ -3477,6 +3478,7 @@ class Session:
                 f"packets={len(grp)} age={(now - started) * 1000:.1f}ms)"
             )
             log.warning("%s — dropping frame and requesting fresh intra", trigger)
+            self._au_dropped_t = now
             mark_broken = getattr(
                 self._decoder, "mark_reference_chain_broken", None,
             )
@@ -4939,9 +4941,14 @@ class Session:
         # retain the suppression so a healthy browser is not disturbed by the
         # local decoder's sticky false-positive retries.
         gate = self._decoder._gate
+        # HPG fork: nor may it hold back the next request once a frame was lost
+        # after the last one: the lost frame can be the answer itself (seen on
+        # Dec 30, 2026: the picture then stood still until the page was opened
+        # again).
         first_recovery_request = bool(
             gate._keyframe_required
-            and gate._fir_attempts[0] == 0
+            and (gate._fir_attempts[0] == 0
+                 or self._au_dropped_t > gate._fir_last_t[0])
         )
         if (not first_recovery_request
                 and time.monotonic()

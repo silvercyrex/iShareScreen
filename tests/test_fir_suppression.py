@@ -12,6 +12,7 @@ class _FakeDecoder:
         self._gate = types.SimpleNamespace(
             _keyframe_required={0},
             _fir_attempts=[attempts],
+            _fir_last_t=[0.0],
         )
         self.consume_calls = 0
 
@@ -74,3 +75,15 @@ def test_browser_healthy_does_not_block_armed_force_all() -> None:
     assert session.force_all_calls == [None]
     assert session._dpb_forceall_pending is False
     assert session._decoder.consume_calls == 0
+
+
+def test_a_frame_lost_after_the_request_allows_the_next_one() -> None:
+    """HPG fork: the lost frame can be the full picture that was asked for."""
+    session = _make_session(attempts=1)
+    gate = session._decoder._gate
+    gate._fir_last_t[0] = time.monotonic()
+    session._drain_pending_fir()
+    assert session.sent_tiles == []
+    session._au_dropped_t = gate._fir_last_t[0] + 0.08
+    session._drain_pending_fir()
+    assert session.sent_tiles == [0]

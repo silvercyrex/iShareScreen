@@ -769,6 +769,25 @@ async function main() {
                "err", {picture: true, detail: `decoder: ${lastDecoderError}`});
   }
 
+  // HPG fork: after a lost frame Chrome's decoder can take every following
+  // frame and give none back, without an error. The picture then stands still
+  // while everything looks connected. Rebuild it, which also asks for a new
+  // full picture; again after 2, 4, 8 s while nothing comes.
+  let fedSinceOut = 0, fedSinceT = 0, outOfThisDecoder = 0, stallWait = 1000;
+  let stalled = false;        // until the next picture: not "Connected" meanwhile
+  function decodeStalled() {
+    return !!decoder && !decoderErrored && !blanked && decoder.decodeQueueSize === 0
+      && fedSinceOut >= (outOfThisDecoder ? 3 : 10)
+      && performance.now() - fedSinceT > stallWait;
+  }
+  setInterval(() => {
+    if (!decodeStalled()) return;
+    srvLog("error", `decoder gave no picture for ${fedSinceOut} frames; starting it again`);
+    stalled = true;
+    stallWait = Math.min(8000, stallWait * 2);
+    resetDecoder();
+  }, 250);
+
   function buildDecoder() {
     const dec = new VideoDecoder({
       output: (frame) => {
@@ -781,6 +800,8 @@ async function main() {
         if (!rafScheduled) { rafScheduled = true; requestAnimationFrame(drawPending); }
         decoded++;
         failsSinceFrame = 0;
+        fedSinceOut = 0; outOfThisDecoder++; stalled = false;
+        if (outOfThisDecoder > 5) stallWait = 1000;
         if (PROF) window.__prof.decoded++;
       },
       error: (e) => {
@@ -819,6 +840,7 @@ async function main() {
     decoderErrored = false;
     try { if (decoder) decoder.close(); } catch (e) {}
     decoder = buildDecoder();
+    fedSinceOut = outOfThisDecoder = 0;
     routeFifo = []; awaitingKey = true;
     pending.clear(); nextSeq = -1; videoTs = 0;
     for (const f of pendingFrames) { if (f) { try { f.close(); } catch (e) {} } }
@@ -947,6 +969,7 @@ async function main() {
         data: au.payload, type: au.isKey ? "key" : "delta", timestamp: videoTs,
       }));
       videoTs += 16666;
+      if (!fedSinceOut++) fedSinceT = performance.now();
     } catch (e) {
       routeFifo.pop(); dropped++;
       lastDecoderError = e.message || String(e);
@@ -1625,7 +1648,7 @@ async function main() {
     // HPG fork: no new frames from the Mac usually just means its screen is
     // not changing (a login window), which is not a fault. Only a viewer that
     // is waiting for a resync keyframe is shown as a problem.
-    const catchingUp = !!serverStats.resyncing;
+    const catchingUp = !!serverStats.resyncing || stalled || decodeStalled();
     if (held && ((held.from !== null && decoded > held.from)
                  || (held.until !== null && now > held.until))) releaseStatus();
     if (held && held.slow && now - held.since > SLOW_MS) { held.msg = held.slow; held.slow = null; }
@@ -1710,6 +1733,7 @@ async function main() {
       mbps: +mbps.toFixed(2),
       decoder_queue: ms,
       decoder_errored: decoderErrored ? 1 : 0,
+      decode_stalled: stalled || decodeStalled() ? 1 : 0,
       decoder_error: lastDecoderError || "",
       video_decode_err: decodeErrCount,
       total_mb: +(bytesReceived/1024/1024).toFixed(1),

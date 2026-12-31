@@ -2093,6 +2093,10 @@ class WebTransportBridge:
             verdict = "ok"
             if msg.get("decoder_errored"):
                 verdict = "DECODER_ERROR"
+            elif msg.get("decode_stalled"):
+                # HPG fork: frames go into the browser's decoder and none comes
+                # out. The canvas still looks fine, but it is an old picture.
+                verdict = "DECODE_STALLED"
             elif msg.get("pixel_std", 0) < 5 and msg.get("decode_fps", 0) < 1:
                 # FLAT canvas (low variance) AND frames stopped = a real freeze.
                 # A flat canvas WITH frames still flowing is dark/low-contrast
