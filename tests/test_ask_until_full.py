@@ -160,9 +160,18 @@ def test_somebody_who_joins_gets_the_stored_picture_but_no_later_changes_on_it()
 
 
 @node
-def test_a_gap_in_the_numbers_holds_the_picture_until_a_full_one():
-    assert _js("key(1); F.drawn(); chg(2); chg(3); chg(5); chg(6); key(7); chg(8);"
-               ) == [True, True, True, False, False, True, True]
+def test_one_missing_picture_goes_on_for_a_second_then_holds():
+    assert _js("key(1); F.drawn(); chg(2, 0); chg(4, 100); chg(5, 1000); say(F.late(1000));"
+               "chg(6, 1150); say(F.late(1150)); chg(7, 1200); key(8, 1300); chg(9, 1350);"
+               "say(F.late(1350));"
+               ) == [True, True, True, True, False, False, True, False, True, True, False]
+
+
+@node
+def test_an_error_during_that_second_holds_at_once():
+    assert _js("key(1); F.drawn(); chg(2, 0); chg(4, 100); F.begin(); chg(5, 130);"
+               "key(1, 140); chg(6, 160); key(7, 200);"
+               ) == [True, True, True, False, False, False, True]
 
 
 @node
@@ -173,11 +182,11 @@ def test_losses_that_are_repaired_each_time_are_never_late_or_stuck():
         assert _js(f"""key(0); F.drawn(); out.length = 0; let bad = 0, held = 0;
             for (let i = 1, seq = 1; i < 600; i++, seq++) {{
               const t = i * 33, k = i % {every};
-              if (k === 1) seq++;                       // the gap
+              if (k === 2) seq++;                       // the gap
               if (!F.take({{seq, isKey: k === {hole}}}, t)) held++;
               if (F.late(t) || F.stuck(t)) bad++;
             }}
-            say(bad, held > 50);""") == [0, True]
+            say(bad, held);""") == [0, 0]
 
 
 @node

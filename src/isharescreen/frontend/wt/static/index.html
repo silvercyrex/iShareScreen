@@ -2269,24 +2269,32 @@ function readBE64(buf, off) {
 // HPG fork: the Mac sends a full picture now and then and only changes in
 // between. Changes count only on the picture they belong to; drawn on another
 // one they give green or broken blocks. So after an error, and until a full
-// picture is there, they are dropped and the last good picture stays.
-function makeFullWait(LATE_MS = 1000, STUCK_MS = 10000) {
+// picture is there, they are dropped and the last good picture stays. One
+// single picture missing in a running stream hardly shows, while standing
+// still at each one does (tried on a Mac): go on for SOFT_MS, in which a full
+// one usually comes, and hold only after that.
+function makeFullWait(LATE_MS = 1000, STUCK_MS = 10000, SOFT_MS = 1000) {
   let waiting = true, since = 0, newest = null, expect = null, shown = false, dropT = -1e9;
+  let running = false, gapT = null;      // a change fitted; first gap since a full one
   const older = (a, b) => ((a - b) | 0) < 0;
   const moving = (now) => now - dropT < 1500;      // changes come, unusable ones
   return {
     waiting: () => waiting,
     shown: () => shown,
     drawn() { shown = true; },
-    begin() { waiting = true; expect = null; },
-    reset() { waiting = true; since = 0; newest = expect = null; shown = false; dropT = -1e9; },
+    begin() { waiting = true; expect = gapT = null; running = false; },
+    reset() {
+      waiting = true; since = 0; newest = expect = gapT = null;
+      shown = running = false; dropT = -1e9;
+    },
     // Give it to the decoder?
     take(au, now) {
       if (au.isKey) {
         // The bridge's stored picture, sent again for a page that just joined.
         if (shown && newest !== null && older(au.seq, newest)) return false;
         waiting = false; newest = au.seq; expect = (au.seq + 1) >>> 0;
-        dropT = -1e9;                  // repaired: the next loss counts anew
+        dropT = -1e9; gapT = null;     // repaired: the next loss counts anew
+        running = false;
         return true;
       }
       // Came after its successor (one stream per picture): not a loss.
@@ -2295,7 +2303,14 @@ function makeFullWait(LATE_MS = 1000, STUCK_MS = 10000) {
       // a picture that got lost on the way from the Mac).
       const fits = au.seq === expect;
       newest = au.seq;
-      if (!waiting && !fits) waiting = true;
+      if (!waiting && !fits) {
+        if (!running) waiting = true;            // changes on a stored, older picture
+        else if (gapT === null) gapT = now;
+      }
+      if (fits) running = true;
+      if (!waiting && gapT !== null && now - gapT > SOFT_MS) {
+        waiting = true; since = gapT; dropT = now;
+      }
       expect = (au.seq + 1) >>> 0;
       if (waiting) {
         if (now - dropT > 1500) since = now;       // the first after a still while
