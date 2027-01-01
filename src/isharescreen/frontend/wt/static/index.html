@@ -2286,12 +2286,15 @@ function makeFullWait(LATE_MS = 1000, STUCK_MS = 10000) {
         // The bridge's stored picture, sent again for a page that just joined.
         if (shown && newest !== null && older(au.seq, newest)) return false;
         waiting = false; newest = au.seq; expect = (au.seq + 1) >>> 0;
+        dropT = -1e9;                  // repaired: the next loss counts anew
         return true;
       }
+      // Came after its successor (one stream per picture): not a loss.
+      if (newest !== null && older(au.seq, newest)) return false;
       // A gap in the numbers: a picture is missing (the bridge leaves one for
       // a picture that got lost on the way from the Mac).
       const fits = au.seq === expect;
-      if (newest === null || older(newest, au.seq)) newest = au.seq;
+      newest = au.seq;
       if (!waiting && !fits) waiting = true;
       expect = (au.seq + 1) >>> 0;
       if (waiting) {

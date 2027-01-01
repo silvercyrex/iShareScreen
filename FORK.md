@@ -357,6 +357,10 @@ helping a person in their own session, and IT working in a separate session.
   changes on the bridge's stored, older keyframe. After 1 s it says "Catching
   up…", after 10 s "The picture is stuck" with Reconnect. A screen that stands
   still does not stay in "Catching up…".
+- A viewer who joins, or asks for the stored picture, gets it alone; the
+  others' screens no longer go black for it. Losses no longer add up over a
+  session: after about 30 the bridge asked for a full picture every 2 s for
+  the rest of it.
 - A login the Mac refuses with result 2 is said as "locked for a while" and
   offers no further try: on Dec 30, 2026 three such answers matched "rate
   limiting" in the Mac's own log, one of them for the right password. Result 1

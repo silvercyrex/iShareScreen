@@ -1420,15 +1420,16 @@ class WebTransportBridge:
                 # tiles so a fresh keyframe (with SPS/PPS prepended in
                 # _on_video_au) follows for this viewer to start decoding.
                 if self._last_config_env is not None:
-                    self._broadcast_frame(self._last_config_env)
+                    self._send_to(viewer, self._last_config_env)
                 # Replay the most-recent cached keyframe so the joiner can paint
                 # right away. On an idle host (where the FIR below goes
                 # unanswered) this is the ONLY way it gets a decodable frame;
                 # on an active host the fresh IDR re-syncs immediately after.
-                # Existing viewers drop it (older seq than what they've seen),
-                # so a broadcast only reaches the fresh joiner.
+                # HPG fork: both only to the joiner. A config empties the
+                # canvas, so the people already watching saw black and then
+                # this older picture.
                 for kf_env in list(getattr(self, "_last_keyframe_env", {}).values()):
-                    self._broadcast_frame(kf_env)
+                    self._send_to(viewer, kf_env)
                 if _FORCE_KEYFRAME_ON_JOIN:
                     try:
                         self._session.request_fir(None)
@@ -1954,6 +1955,11 @@ class WebTransportBridge:
             else:
                 loop.call_soon_threadsafe(viewer.send_frame, envelope)
 
+    def _send_to(self, viewer, envelope: bytes) -> None:
+        """HPG fork: to one viewer, in order with _broadcast_frame."""
+        if self._loop is not None and viewer is not None:
+            self._loop.call_soon_threadsafe(viewer.send_frame, envelope)
+
     def _timed_send(self, viewer, envelope: bytes, fwd_t: float) -> None:
         """HPG fork: on the event loop — hand-off -> written to the stream."""
         self._ft_fwd_sent.append(time.monotonic() - fwd_t)
@@ -2091,7 +2097,7 @@ class WebTransportBridge:
                 # stored picture is older than the one on the screen.
                 for kf_env in ([] if msg.get("fresh") is True else
                                list(getattr(self, "_last_keyframe_env", {}).values())):
-                    self._broadcast_frame(kf_env)
+                    self._send_to(viewer, kf_env)     # only to who asked
             return
         if kind == "stats":
             # Track whether any viewer is actively listening to audio

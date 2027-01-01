@@ -53,9 +53,18 @@ def test_asks_twice_a_second_until_the_picture_is_there(s):
     s.ask_until_full()
     _run(s, 1.6)
     assert len(s.sent) == 4 and all(b - a >= 0.45 for a, b in zip(s.sent, s.sent[1:]))
-    s._ask_since = 0.0                  # what a forwarded full picture does
+    s._full_picture_forwarded(0)
     _run(s, 5)
     assert len(s.sent) == 4
+
+
+def test_losses_do_not_add_up_over_a_session(s, monkeypatch):
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(session_mod, "_PASSTHROUGH_LOCAL_DECODE", False)
+    st = NS(bad_streak=29)
+    s._decoder = NS(_gate=NS(_states=[st]))
+    s._full_picture_forwarded(0)
+    assert st.bad_streak == 0
 
 
 def test_a_mac_that_never_answers_is_left_alone_after_some_seconds(s):
@@ -69,7 +78,8 @@ def test_a_mac_that_never_answers_is_left_alone_after_some_seconds(s):
 
 def test_a_forwarded_full_picture_ends_it_and_a_loss_starts_it():
     src = Path(session_mod.__file__).read_text()
-    assert "if self._ask_since and _au_has_keyframe(nalus):" in src
+    assert ("if _au_has_keyframe(nalus):\n"
+            "                self._full_picture_forwarded(ti)") in src
     assert "self.ask_until_full()" in src.split("def _drop_incomplete_group")[1][:2600]
 
 
@@ -81,6 +91,34 @@ def test_a_picture_lost_from_the_mac_leaves_a_gap_in_the_numbers():
     sess = Path(session_mod.__file__).read_text()
     assert sess.count("self.aus_lost += 1") == 2     # both places that drop one
     assert src.count("self._aus_lost_seen = 0") == 2  # start, and a new session
+
+
+def test_stored_config_and_picture_go_only_to_who_needs_them():
+    import threading
+    from isharescreen.frontend.wt import server as srv
+
+    class V:
+        def __init__(self): self.got, self.admission, self.session_id = [], object(), 1
+        def send_frame(self, env): self.got.append(env)
+
+    class Loop:
+        def call_soon_threadsafe(self, fn, *a): fn(*a)
+
+    class S:
+        def request_fir(self, _): pass
+        def ask_until_full(self): pass
+
+    b = srv.WebTransportBridge.__new__(srv.WebTransportBridge)
+    b._viewers_lock, b._loop, b._session = threading.RLock(), Loop(), S()
+    b._session_starting, b._linger_handle = False, None
+    b._last_config_env, b._last_keyframe_env = b"cfg", {0: b"kf"}
+    first, second = V(), V()
+    b.viewers = [first]
+    b.add_viewer(second)
+    assert second.got == [b"cfg", b"kf"] and first.got == []
+    src = Path(srv.__file__).read_text()
+    part = src.split('if kind == "keyframe":')[1].split('if kind == "stats":')[0]
+    assert "self._send_to(viewer, kf_env)" in part and "_broadcast_frame" not in part
 
 
 # ── the page: which pictures reach the decoder ───────────────────────
@@ -124,6 +162,28 @@ def test_somebody_who_joins_gets_the_stored_picture_but_no_later_changes_on_it()
 def test_a_gap_in_the_numbers_holds_the_picture_until_a_full_one():
     assert _js("key(1); F.drawn(); chg(2); chg(3); chg(5); chg(6); key(7); chg(8);"
                ) == [True, True, True, False, False, True, True]
+
+
+@node
+def test_losses_that_are_repaired_each_time_are_never_late_or_stuck():
+    # 30 pictures a second for 20 s. A loss every second, whole again after
+    # 0.2 s; then every 2 s, whole again after 0.6 s. (web's find: "stuck".)
+    for every, hole in ((30, 6), (60, 18)):
+        assert _js(f"""key(0); F.drawn(); out.length = 0; let bad = 0, held = 0;
+            for (let i = 1, seq = 1; i < 600; i++, seq++) {{
+              const t = i * 33, k = i % {every};
+              if (k === 1) seq++;                       // the gap
+              if (!F.take({{seq, isKey: k === {hole}}}, t)) held++;
+              if (F.late(t) || F.stuck(t)) bad++;
+            }}
+            say(bad, held > 50);""") == [0, True]
+
+
+@node
+def test_a_late_old_picture_is_dropped_and_nothing_waits():
+    # One stream per picture: 11 comes after the full one that replaced it.
+    assert _js("key(10); F.drawn(); chg(12); key(13); chg(11); chg(14); say(F.waiting());"
+               ) == [True, False, True, False, True, False]
 
 
 @node

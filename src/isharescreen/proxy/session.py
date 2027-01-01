@@ -1055,6 +1055,16 @@ class Session:
     def ask_until_full(self) -> None:
         self._ask_since = time.monotonic()
 
+    def _full_picture_forwarded(self, tile: int) -> None:
+        self._ask_since = 0.0
+        # Without a local decode nothing else sets this count of losses back;
+        # at 30 in one session the watchdog asked every 2 s from then on.
+        if not _PASSTHROUGH_LOCAL_DECODE:
+            try:
+                self._decoder._gate._states[tile].bad_streak = 0
+            except (AttributeError, IndexError):
+                pass
+
     def _ask_again(self) -> None:
         if not self._ask_since:
             return
@@ -3356,8 +3366,8 @@ class Session:
             # _check_stall (which normally keys off decoded frames) still sees
             # liveness — the meaningful "stall" for pass-through is AUs no longer
             # arriving, not a local decoder freeze.
-            if self._ask_since and _au_has_keyframe(nalus):
-                self._ask_since = 0.0
+            if _au_has_keyframe(nalus):
+                self._full_picture_forwarded(ti)
             au_parts = [b"\x00\x00\x00\x01" + bytes(n) for n in nalus]
             if not au_parts:
                 self._count_stall("drop_empty")
