@@ -3345,6 +3345,8 @@ class Session:
             # dropped one.
             self._count_stall("drop_incomplete")
             self.aus_lost += 1
+            if not self._ask_since:
+                self.ask_until_full()
             if self._vdiag is not None:
                 self._vdiag.note_drop("incomplete")
             return

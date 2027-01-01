@@ -352,9 +352,11 @@ helping a person in their own session, and IT working in a separate session.
   4.6 s). The Mac leaves some requests for a full picture unanswered, and the
   bridge asked only once; now it asks twice a second until one is there, for
   6 s, and the page starts that again while it waits. A picture that got lost
-  leaves a gap in the frame numbers: the page goes on for 1 s (one missing
-  picture hardly shows, standing still each time does), then it holds the
-  last good picture until a full one comes. After a decoder error it holds at
+  leaves a gap in the frame numbers: the page asks too and goes on for up
+  to 1 s, then it holds the last good picture until a full one comes. In that
+  second broken blocks can show: that is the price for not standing still at
+  each small loss, which shows more while the screen moves. On a still screen
+  whose Mac answers none of the requests they stay until the next change. After a decoder error it holds at
   once and no longer draws new changes on the bridge's stored, older keyframe.
   After 1 s it says "Catching up…", after 10 s "The picture is stuck" with Reconnect. A screen that stands
   still does not stay in "Catching up…".

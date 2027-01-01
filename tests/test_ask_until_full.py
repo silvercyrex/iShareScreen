@@ -91,6 +91,8 @@ def test_a_picture_lost_from_the_mac_leaves_a_gap_in_the_numbers():
     assert "self._au_seq = (self._au_seq + 1)" in part.split("seq = self._au_seq\n")[0]
     sess = Path(session_mod.__file__).read_text()
     assert sess.count("self.aus_lost += 1") == 2     # both places that drop one
+    for part in sess.split("self.aus_lost += 1")[1:]:
+        assert "self.ask_until_full()" in part[:120]
     assert src.count("self._aus_lost_seen = 0") == 2  # start, and a new session
 
 
@@ -165,6 +167,37 @@ def test_one_missing_picture_goes_on_for_a_second_then_holds():
                "chg(6, 1150); say(F.late(1150)); chg(7, 1200); key(8, 1300); chg(9, 1350);"
                "say(F.late(1350));"
                ) == [True, True, True, True, False, False, True, False, True, True, False]
+
+
+@node
+def test_the_page_asks_at_the_gap_itself_also_if_nothing_comes_after_it():
+    feed = re.search(r"  function feedAU\(au\) \{.*?\n  \}\n", PAGE, re.S).group(0)
+    assert _js("""let now = 5000, asked = [], lastAuT = 0, decoder = {decodeQueueSize: 0, decode() {}},
+        DECODE_BACKLOG_MAX = 20, lastBacklogKfT = 0, dropped = 0, frames = 0, PROF = false,
+        routeFifo = [], videoTs = 0, fedSinceOut = 0, fedSinceT = 0, stuckShown = false;
+      const full = F, performance = {now: () => now}, srvLog = () => {}, reportKf = () => {};
+      const askForPicture = () => asked.push(now);
+      globalThis.EncodedVideoChunk = function () {};
+      """ + feed + """
+      const au = (seq, isKey, t) => { now = t; feedAU({seq, isKey, tileId: 0, payload: null}); };
+      au(1, true, 5000); F.drawn(); au(2, false, 5030); au(3, false, 5060); say(asked.length);
+      au(5, false, 5090); say(asked.length, asked[0]);            // the gap: once, at once
+      au(6, false, 5120); au(7, false, 5150); say(asked.length, frames);
+      """) == [0, 1, 5090, 1, 6]
+
+
+@node
+def test_changes_behind_a_gap_are_used_also_if_nothing_comes_after_them():
+    drain = re.search(r"  let drainTimer = 0;.*?\n  \}\n", PAGE, re.S).group(0)
+    assert _js("""let now = 0, nextSeq = 5, gapSince = 0, fed = [], timers = [];
+      const pending = new Map(), REORDER_GAP_MAX = 24, REORDER_GAP_MAX_MS = 45;
+      const performance = {now: () => now}, feedAU = (a) => fed.push(a);
+      const setTimeout = (f, ms) => timers.push([f, now + ms]);
+      """ + drain + """
+      const got = (n, t) => { now = t; pending.set(n, n); drainReorder(); };
+      got(5, 1000); got(7, 1030); say(fed.length, timers.length);   // 6 is missing
+      now = timers[0][1]; timers[0][0](); say(...fed, pending.size, timers.length);
+      """) == [1, 1, 5, 7, 0, 1]
 
 
 @node
