@@ -924,6 +924,7 @@ class WebTransportBridge:
         self._config_sent: bool = False
         self._last_config_env: Optional[bytes] = None
         self._au_seq: int = 0
+        self._aus_lost_seen = 0
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.cert_sha256: str = ""
         self._http_runner: Optional[web.AppRunner] = None
@@ -1588,6 +1589,7 @@ class WebTransportBridge:
             # won't answer a FIR with a fresh IDR (see add_viewer).
             self._last_keyframe_env = {}
             self._au_seq = 0
+            self._aus_lost_seen = 0
             # Reset dynamic-resolution dedup state so a reconnect at the SAME
             # window size still re-advertises (the new session starts at the
             # host's default canvas, not the previous re-advertised size).
@@ -1900,6 +1902,13 @@ class WebTransportBridge:
             self._broadcast_frame(self._last_config_env)
         # Monotonic per-AU sequence in forward order (= the native decode
         # order). The browser reorders by this before decoding.
+        # HPG fork: a picture that got lost on the way from the Mac leaves a gap
+        # in the numbers, so the page holds the last good picture instead of
+        # drawing changes on one that is missing something.
+        lost = getattr(session, "aus_lost", 0)
+        if lost != self._aus_lost_seen:
+            self._aus_lost_seen = lost
+            self._au_seq = (self._au_seq + 1) & 0xFFFFFFFF
         seq = self._au_seq
         self._au_seq = (self._au_seq + 1) & 0xFFFFFFFF
         # Stamp iss's own monotonic send time in µs (the browser decodes with a
@@ -2069,6 +2078,7 @@ class WebTransportBridge:
                 try:
                     if self._session is not None:
                         self._session.request_fir(None)
+                        self._session.ask_until_full()
                         self._kf_req_fir_t = now
                 except Exception:
                     pass
@@ -2255,7 +2265,7 @@ class WebTransportBridge:
             self._switch_clipboard(bool(msg.get("on")))
             return
         if kind == "reconnect":
-            self._reconnect_after_mac_lost()
+            self._reconnect_after_mac_lost(stuck=bool(msg.get("stuck")))
             return
         if self._session is None or self._held():
             return
@@ -2478,8 +2488,14 @@ class WebTransportBridge:
         for v in list(self.viewers):
             v.send_control({"type": "mac_back"})
 
-    def _reconnect_after_mac_lost(self) -> None:
+    def _reconnect_after_mac_lost(self, stuck: bool = False) -> None:
         if not self._clear_mac_lost():
+            if stuck and self._session is not None:
+                # The page got no full picture for 10 s. An ordinary restart:
+                # it shows only the person shown before.
+                log.info("viewer asked to reconnect: the picture is stuck")
+                self._mac_lost_reconnecting = True
+                self._restart_session("wt-session-stuck")
             return
         log.info("viewer asked to reconnect to the Mac")
         # The other viewers' pages are told by _mac_back once it is up.

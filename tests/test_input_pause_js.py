@@ -58,7 +58,7 @@ def test_a_letter_does_not_arrive_without_its_command_key():
 
 def test_the_page_pauses_only_when_the_picture_is_known_to_stand():
     stop = PAGE.split("const stop = ")[1].split(";")[0]
-    assert stop == ("stalled || decodeStalled() || "
+    assert stop == ("stalled || full.late(now) || decodeStalled() || "
                     "(resyncSince && now - resyncSince > 1000)")
     assert "obj = inputPause.pass(obj);" in PAGE.split("async function send(obj)")[1][:300]
     move = PAGE.split("function sendPendingMove()")[1][:900]

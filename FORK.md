@@ -348,6 +348,15 @@ helping a person in their own session, and IT working in a separate session.
   wheel or paste goes to the Mac: what is held is let go once, what is pressed
   meanwhile is dropped, never sent later. A screen that is merely still is not
   affected.
+- No green or broken picture after a loss (seen on Dec 31, 2026 for 2.3 and
+  4.6 s). The Mac leaves some requests for a full picture unanswered, and the
+  bridge asked only once; now it asks twice a second until one is there, for
+  6 s, and the page starts that again while it waits. A picture that got lost
+  leaves a gap in the frame numbers, so the page holds the last good picture
+  until a full one comes, and after a decoder error it no longer draws new
+  changes on the bridge's stored, older keyframe. After 1 s it says "Catching
+  up…", after 10 s "The picture is stuck" with Reconnect. A screen that stands
+  still does not stay in "Catching up…".
 - A login the Mac refuses with result 2 is said as "locked for a while" and
   offers no further try: on Dec 30, 2026 three such answers matched "rate
   limiting" in the Mac's own log, one of them for the right password. Result 1

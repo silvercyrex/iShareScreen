@@ -1042,7 +1042,30 @@ class Session:
             gate.mark_decode_error(tile_idx)
             self._send_fir_for_tile(tile_idx)
 
+    aus_lost = 0                # HPG fork: pictures never given to the browsers
     _au_dropped_t = 0.0         # HPG fork: see _drain_pending_fir
+
+    # HPG fork: the Mac leaves some requests for a full picture unanswered
+    # (seen Dec 31, 2026: the wrong picture stayed for 2.3 and 4.6 s until the
+    # next error asked again). So ask until one is there, for _ASK_FOR_S.
+    _ASK_EVERY_S = 0.45
+    _ASK_FOR_S = 6.0
+    _ask_since = 0.0
+
+    def ask_until_full(self) -> None:
+        self._ask_since = time.monotonic()
+
+    def _ask_again(self) -> None:
+        if not self._ask_since:
+            return
+        now = time.monotonic()
+        if now - self._ask_since > self._ASK_FOR_S:
+            self._ask_since = 0.0
+            log.warning("no full picture from the Mac after %.0f s of asking",
+                        self._ASK_FOR_S)
+        elif now - self._last_fir_per_tile.get(0, 0.0) >= self._ASK_EVERY_S:
+            self._send_fir_for_tile(0)
+
     _probe_thread: Optional[threading.Thread] = None
 
     def _start_screen_probe(self) -> None:
@@ -3311,6 +3334,7 @@ class Session:
             # path requests once a later complete frame references this
             # dropped one.
             self._count_stall("drop_incomplete")
+            self.aus_lost += 1
             if self._vdiag is not None:
                 self._vdiag.note_drop("incomplete")
             return
@@ -3332,6 +3356,8 @@ class Session:
             # _check_stall (which normally keys off decoded frames) still sees
             # liveness — the meaningful "stall" for pass-through is AUs no longer
             # arriving, not a local decoder freeze.
+            if self._ask_since and _au_has_keyframe(nalus):
+                self._ask_since = 0.0
             au_parts = [b"\x00\x00\x00\x01" + bytes(n) for n in nalus]
             if not au_parts:
                 self._count_stall("drop_empty")
@@ -3490,6 +3516,9 @@ class Session:
             )
             log.warning("%s — dropping frame and requesting fresh intra", trigger)
             self._au_dropped_t = now
+            self.aus_lost += 1
+            if not self._ask_since:
+                self.ask_until_full()
             mark_broken = getattr(
                 self._decoder, "mark_reference_chain_broken", None,
             )
@@ -4558,6 +4587,7 @@ class Session:
                 # recovery path entirely.
                 self._drain_pending_nack()
                 self._drain_pending_fir()
+                self._ask_again()
                 self._maybe_reanchor_d3d11va_avc()
                 self._check_stall()
                 self._report_video_stall()
