@@ -78,8 +78,9 @@ def test_a_mac_that_never_answers_is_left_alone_after_some_seconds(s):
 
 def test_a_forwarded_full_picture_ends_it_and_a_loss_starts_it():
     src = Path(session_mod.__file__).read_text()
-    assert ("if _au_has_keyframe(nalus):\n"
-            "                self._full_picture_forwarded(ti)") in src
+    # Only after the browsers really got it.
+    fwd = src.split("au_cb(ti, key[1]")[1].split("except Exception:\n                    if self._count_stall")[0]
+    assert "self._full_picture_forwarded(ti)" in fwd
     assert "self.ask_until_full()" in src.split("def _drop_incomplete_group")[1][:2600]
 
 

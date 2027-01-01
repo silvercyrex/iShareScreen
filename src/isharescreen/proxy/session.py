@@ -3366,8 +3366,6 @@ class Session:
             # _check_stall (which normally keys off decoded frames) still sees
             # liveness — the meaningful "stall" for pass-through is AUs no longer
             # arriving, not a local decoder freeze.
-            if _au_has_keyframe(nalus):
-                self._full_picture_forwarded(ti)
             au_parts = [b"\x00\x00\x00\x01" + bytes(n) for n in nalus]
             if not au_parts:
                 self._count_stall("drop_empty")
@@ -3389,6 +3387,8 @@ class Session:
                             self._vdiag.note_au(key[0], nalus, _au_has_keyframe(nalus))
                         except Exception:
                             self._vdiag = None
+                    if _au_has_keyframe(nalus):
+                        self._full_picture_forwarded(ti)
                     # HPG fork: the browser decodes; a forwarded keyframe
                     # answers the pending request (iss never decodes it).
                     if not _PASSTHROUGH_LOCAL_DECODE and self._decoder is not None:
